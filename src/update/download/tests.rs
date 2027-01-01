@@ -1,4 +1,7 @@
 use super::{Downloads, cache};
+
+#[path = "signed_pair.rs"]
+mod signed_pair;
 use std::{
     fs,
     io::Write,
