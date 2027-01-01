@@ -7,7 +7,7 @@ workflow:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
     - when: never
 
-stages: [verify, mirror]
+stages: [verify, candidate, publish, mirror]
 
 .verify:
   stage: verify
@@ -19,6 +19,7 @@ stages: [verify, mirror]
     - python3 -B -m unittest discover -s tests -p 'test_*.py'
     - cargo build --locked --release
     - ./target/release/riverswarm --version
+    - printf '%s\n' "$CI_COMMIT_SHA" > verified-source.sha
 
 .ordinary:
   extends: .verify
@@ -28,6 +29,9 @@ stages: [verify, mirror]
 
 .protected:
   extends: .verify
+  artifacts:
+    paths: [verified-source.sha]
+    expire_in: 30 days
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true"'
 
@@ -47,10 +51,40 @@ macos-protected:
   extends: .protected
   tags: [macos-protected]
 
-mirror-releases:
-  stage: mirror
+.windows-release:
+  tags: [windows-protected]
+  dependencies: []
   timeout: 45 minutes
-  tags: [debian-protected]
+
+windows-release-candidate:
+  extends: .windows-release
+  stage: candidate
+  resource_group: windows-release-signing
+  variables:
+    GIT_STRATEGY: clone
+    GIT_DEPTH: '0'
+  rules:
+    - if: '$CI_PROJECT_ID == "337" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main" && $CI_COMMIT_TITLE =~ /^Prepare Windows release v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$/'
+  script:
+    - '& .\ci\build-windows-candidate.ps1'
+  artifacts:
+    paths: [dist/windows-release/]
+    expire_in: never
+
+publish-windows:
+  extends: .windows-release
+  stage: publish
+  resource_group: windows-release-promotion
+  variables:
+    GIT_DEPTH: '0'
+  rules:
+    - if: '$CI_PROJECT_ID == "337" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG != "v0.0.0-mirrorcheck.1" && $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$/'
+  script:
+    - '& .\ci\windows-release-job.ps1 -Action promote'
+
+mirror-releases:
+  extends: .windows-release
+  stage: mirror
   environment:
     name: github-release-mirror
     action: access
@@ -59,9 +93,4 @@ mirror-releases:
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "schedule")'
     - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG && $CI_PIPELINE_SOURCE == "push"'
   script:
-    - |
-      refs_status=0
-      python3 -B ci/ref_mirror.py || refs_status=$?
-      if [ "$refs_status" -gt 1 ]; then exit "$refs_status"; fi
-      python3 -B ci/release_mirror.py || exit $?
-      exit "$refs_status"
+    - '& .\ci\windows-release-job.ps1 -Action mirror'

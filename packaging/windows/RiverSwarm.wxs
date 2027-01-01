@@ -1,0 +1,50 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="$(var.Name)" Manufacturer="RiverSwarm" Scope="perUser" InstallerVersion="500"
+           Version="$(var.MsiVersion)" ProductCode="$(var.ProductCode)" UpgradeCode="$(var.Family)" Compressed="yes">
+    <SummaryInformation Description="RiverSwarm for 64-bit Windows" />
+    <MediaTemplate EmbedCab="yes" />
+    <MajorUpgrade Schedule="afterInstallExecute" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer RiverSwarm release is already installed." />
+    <Property Id="RIVERSWARM_RELEASE_VERSION" Value="$(var.Release)" />
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <Launch Condition="NOT ALLUSERS" Message="Install RiverSwarm for the current user." />
+    <Launch Condition="NOT RollbackDisabled" Message="RiverSwarm maintenance requires Windows Installer rollback." />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="$(var.Name)">
+          <Directory Id="UpdaterFolder" Name="updater" />
+          <Component Id="Registration" Guid="$(var.RegistrationGuid)" Bitness="always64">
+            <RegistryValue Root="HKCU" Key="$(var.RegKey)" Name="Directory" Value="[INSTALLFOLDER]" Type="string" KeyPath="yes" />
+            <RegistryValue Root="HKCU" Key="$(var.RegKey)" Name="Version" Value="$(var.Release)" Type="string" />
+            <RemoveFolder Id="CleanUpdaterFolder" Directory="UpdaterFolder" On="uninstall" />
+            <RemoveFolder Id="CleanInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="$(var.Name)"
+                      Target="[INSTALLFOLDER]riverswarm-desktop.exe" WorkingDirectory="INSTALLFOLDER" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Complete" Title="RiverSwarm" Level="1">
+      <ComponentGroupRef Id="ReleasePayload" />
+      <ComponentRef Id="Registration" />
+    </Feature>
+    <Binary Id="ReleaseGuard" SourceFile="$(var.Guard)" />
+    <CustomAction Id="GuardRollback" BinaryRef="ReleaseGuard" Execute="rollback" Impersonate="yes"
+                  ExeCommand="end &quot;$(var.RegKey)&quot;" Return="check" />
+    <CustomAction Id="GuardNew" BinaryRef="ReleaseGuard" Execute="deferred" Impersonate="yes" Return="check"
+                  ExeCommand="install &quot;$(var.RegKey)&quot; &quot;$(var.Name)&quot; &quot;[INSTALLFOLDER].&quot; &quot;$(var.Release)&quot;" />
+    <CustomAction Id="GuardMaintenance" BinaryRef="ReleaseGuard" Execute="deferred" Impersonate="yes" Return="check"
+                  ExeCommand="maintain &quot;$(var.RegKey)&quot; &quot;$(var.Name)&quot; &quot;[INSTALLFOLDER].&quot; &quot;$(var.Release)&quot;" />
+    <CustomAction Id="GuardCommit" BinaryRef="ReleaseGuard" Execute="commit" Impersonate="yes"
+                  ExeCommand="end &quot;$(var.RegKey)&quot;" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="GuardRollback" After="InstallInitialize" Condition="NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="GuardNew" After="GuardRollback" Condition="NOT Installed AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="GuardMaintenance" After="GuardNew" Condition="Installed AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="GuardCommit" Before="InstallFinalize" Condition="NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

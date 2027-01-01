@@ -21,6 +21,12 @@ class MirrorError(RuntimeError):
     pass
 
 
+class StatusError(MirrorError):
+    def __init__(self, method, status):
+        super().__init__(f"{method} failed with HTTP {status}.")
+        self.status = status
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -81,7 +87,7 @@ class Client:
                             url = urljoin(url, location)
                             continue
                         raise MirrorError("Refused an untrusted asset redirect.") from None
-                    raise MirrorError(f"{method} failed with HTTP {exc.code}.") from None
+                    raise StatusError(method, exc.code) from None
             except (OSError, URLError):
                 raise MirrorError(f"{method} failed to reach the release service.") from None
         raise MirrorError("Too many asset redirects.")
