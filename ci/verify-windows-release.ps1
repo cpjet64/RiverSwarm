@@ -14,13 +14,6 @@ $verifier = Join-Path $PSScriptRoot 'signing/verify-file.ps1'
 $base = Join-Path $dir "RiverSwarm-$Version-windows-x64"
 $record = Join-Path $dir 'candidate-record.json'
 Invoke-ReleaseScript $verifier @{Path="$record.cat"; Member=$record}
-Invoke-ReleaseScript $verifier @{Path="$base.msi"}
-Invoke-ReleaseScript $verifier @{Path="$base.msi.cat"; Member="$base.msi"}
-Invoke-ReleaseScript $verifier @{Path="$base.zip.cat"; Member="$base.zip"}
-Use-PinnedWix $dir {
-    param($wix)
-    Invoke-ReleaseScript (Join-Path $root 'packaging/windows/tests/verify-pair.ps1') @{
-        Version=$Version; SourceCommit=$SourceCommit; Msi="$base.msi"; Zip="$base.zip"; WixPath=$wix
-        MsiCatalog="$base.msi.cat"; ZipCatalog="$base.zip.cat"; SigningVerifier=$verifier
-    }
+Invoke-ReleaseScript (Join-Path $root 'packaging/windows/tests/verify-pair.ps1') @{
+    Version=$Version; SourceCommit=$SourceCommit; Setup="$base-setup.exe"; Zip="$base.zip"
 }

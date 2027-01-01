@@ -116,17 +116,26 @@ function Assert-CatalogContents([string]$Catalog, [string]$MemberDirectory, [str
 function Invoke-RiverCatalog([string]$MemberPath, [string]$CatalogPath, [switch]$Create) {
     $member = Get-RiverFile $MemberPath
     if ($member.Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,179}$' -or
-        $member.Extension -notin '.msi', '.zip', '.json') { throw 'Unsupported catalog member name.' }
+        $member.Extension -notin '.exe', '.msi', '.zip', '.json') { throw 'Unsupported catalog member name.' }
+    $setup = $member.Extension -ieq '.exe'
+    if ($setup -and $member.Name -cnotmatch '^RiverSwarm-[0-9][0-9A-Za-z.+-]*-windows-x64-setup\.exe$') {
+        throw 'Only the canonical release setup EXE can use a setup digest record.'
+    }
     $scratch = New-SigningScratch
     $memberDirectory = [IO.Directory]::CreateDirectory((Join-Path $scratch 'member')).FullName
-    $name = $member.Name + '.bin'
+    $name = if ($setup) { $member.Name + '.sha256.bin' } else { $member.Name + '.bin' }
     $copy = Join-Path $memberDirectory $name
     $unsigned = Join-Path $scratch 'release.cat'
     $temporary = $null
     $lock = $null
     try {
         $lock = $member.Open([IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-        [IO.File]::Copy($member.FullName, $copy)
+        if ($setup) {
+            # Windows hashes recognizable PE images using Authenticode conventions.
+            # This plain-text member binds every byte, including the certificate table.
+            $rawHash = (Get-FileHash -LiteralPath $member.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText($copy, $rawHash, [Text.Encoding]::ASCII)
+        } else { [IO.File]::Copy($member.FullName, $copy) }
         $digest = (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash
         if ($Create) {
             [void](New-FileCatalog -CatalogVersion 2.0 -CatalogFilePath $unsigned -Path $memberDirectory)

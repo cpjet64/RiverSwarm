@@ -7,14 +7,14 @@ param(
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw 'Windows packaging requires native Windows.' }
 . (Join-Path $PSScriptRoot 'Layout.ps1')
-[void](Get-MsiVersion $Version)
+Assert-ReleaseVersion $Version
 $target = [IO.Path]::GetFullPath($Destination)
 if (Test-Path -LiteralPath $target) {
     if (!(Assert-PlainPath $target).PSIsContainer -or @(Get-ChildItem -Force -LiteralPath $target).Count) {
         throw 'Use an empty or unused staging directory.'
     }
 }
-foreach ($name in 'riverswarm.exe','riverswarm-desktop.exe','riverswarm-update.exe') {
+foreach ($name in 'riverswarm.exe','riverswarm-desktop.exe','riverswarm-update.exe','riverswarm-setup.exe') {
     $source = Assert-PlainPath (Join-Path $BinaryDirectory $name)
     Assert-X64Executable $source.FullName
 }
@@ -28,6 +28,4 @@ foreach ($kind in 'installed','portable') {
     }
 }
 $privateTools = [IO.Directory]::CreateDirectory((Join-Path $target 'tools')).FullName
-$csc = Join-Path ([Environment]::SystemDirectory) '..\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $csc /nologo /target:winexe /platform:x64 /optimize+ ("/out:" + (Join-Path $privateTools 'ReleaseGuard.exe')) (Join-Path $PSScriptRoot 'ReleaseGuard.cs')
-if ($LASTEXITCODE -ne 0) { throw 'Failed to compile the MSI maintenance guard.' }
+[IO.File]::Copy((Join-Path $BinaryDirectory 'riverswarm-setup.exe'), (Join-Path $privateTools 'riverswarm-setup.exe'))

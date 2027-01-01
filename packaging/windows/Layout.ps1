@@ -2,24 +2,19 @@
 $payloadPaths = @('riverswarm.exe','riverswarm-desktop.exe','updater/riverswarm-update.exe')
 $manifestName = 'riverswarm-package.json'
 $catalogName = 'riverswarm-package.cat'
-$upgradeId = 'A4316532-59F4-4740-90EA-B1EE4DB5C493'
 $utf8 = [Text.UTF8Encoding]::new($false)
 
-function Get-MsiVersion([string]$SemVer) {
-    # MSI's first three numeric fields are limited to 8, 8 and 16 bits.
+function Assert-ReleaseVersion([string]$SemVer) {
     $pattern = '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z'
     $m = [regex]::Match($SemVer, $pattern)
-    if (!$m.Success -or $SemVer.Length -gt 100) { throw "Expected a SemVer up to 100 characters: $SemVer" }
+    if (!$m.Success -or $SemVer.Length -gt 128) { throw "Expected a SemVer up to 128 characters: $SemVer" }
     foreach ($id in $m.Groups[4].Value.Split('.')) {
         if ($id -cmatch '^0[0-9]+$') { throw "Noncanonical numeric prerelease identifier: $id" }
     }
-    $limits = 255,255,65535
-    $core = for ($i=0; $i -lt 3; $i++) {
-        $component = $m.Groups[$i+1].Value
-        if ($component.Length -gt 5 -or [int]$component -gt $limits[$i]) { throw "MSI cannot represent $SemVer." }
-        $component
+    foreach ($i in 1..3) {
+        [uint64]$number = 0
+        if (![uint64]::TryParse($m.Groups[$i].Value, [ref]$number)) { throw 'SemVer core exceeds uint64.' }
     }
-    return ($core -join '.')
 }
 
 function Assert-PlainPath([string]$Path) {
@@ -79,11 +74,4 @@ function Assert-PayloadManifest([string]$Directory, [string]$Version, [string]$K
         $byPath[$entry.path] = $actual
     }
     return $data
-}
-
-function Invoke-Wix([string]$Tool, [string[]]$Arguments) {
-    if (!$Tool) { $Tool = (Get-Command wix.exe -ErrorAction Stop).Source }
-    if ([IO.Path]::GetExtension($Tool) -eq '.dll') { & dotnet --roll-forward Major $Tool @Arguments }
-    else { & $Tool @Arguments }
-    if ($LASTEXITCODE -ne 0) { throw "WiX exited with $LASTEXITCODE." }
 }
