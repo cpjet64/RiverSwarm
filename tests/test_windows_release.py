@@ -3,7 +3,9 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,12 +23,16 @@ from release_http import GITHUB, PROJECT, MirrorError, StatusError
 from release_mirror import reconcile as reconcile_all
 from test_release_mirror import NOW, SHA, TAG_OBJ, Services, already_verified
 from verified_release import verified_release
-from windows_candidate import admission, normalize_cargo, qualified_parent, validate_metadata_commit
+from windows_candidate import admission, candidate, normalize_cargo, qualified_parent, validate_metadata_commit
 
 
 VERSION = "0.1.0"
 PARENT = "d" * 40
-NOTES = PREVIEW + "\n\n- Windows desktop and installer."
+NOTES = PREVIEW + "\n\n- Windows x64 setup executable and portable ZIP."
+PREVIEW_ASSETS = (
+    "RiverSwarm-0.1.0-windows-x64-setup.exe", "RiverSwarm-0.1.0-windows-x64-setup.exe.cat",
+    "RiverSwarm-0.1.0-windows-x64.zip", "RiverSwarm-0.1.0-windows-x64.zip.cat",
+)
 
 
 class Response(io.BytesIO):
@@ -40,7 +46,7 @@ class Candidate(Services):
         super().__init__()
         self.src.update(tag_name="v0.1.0", name=release_title(VERSION), description=NOTES)
         self.raw = {"target": TAG_OBJ, "protected": True, "commit": {"id": SHA}}
-        self.names = assets_for(VERSION)
+        self.names = PREVIEW_ASSETS
         self.links = [{"name": name, "url": artifact_url(17, name)} for name in self.names]
         self.bytes = {row["url"]: row["name"].encode() for row in self.links}
         self.record = {
@@ -83,10 +89,11 @@ class WindowsReleaseTests(unittest.TestCase):
         self.api = Candidate()
 
     def test_windows_semver_and_preview_channel(self):
-        for tag in ("v0.0.0", "v255.255.65535", "v0.1.1-rc.1", "v5.2.0-x-y+00.23"):
+        for tag in ("v0.0.0", "v256.256.65536", "v18446744073709551615.1.1",
+                    "v0.1.1-rc.1", "v5.2.0-x-y+00.23", "v1.0.0+" + "a" * 122):
             self.assertEqual(version_of(tag), tag[1:])
         for tag in ("1.0.0", "v01.0.0", "v0.00.1", "v1.0.01", "v1.0.0-rc.01",
-                    "v1.0.0-rc..3", "v1.0", "v256.0.0", "v1.256.0", "v0.0.65536"):
+                    "v1.0.0-rc..3", "v1.0", "v0.18446744073709551616.0", "v1.0.0+" + "a" * 123):
             with self.subTest(tag=tag), self.assertRaises(MirrorError):
                 version_of(tag)
         self.assertTrue(prerelease("v0.1.0"))
@@ -146,6 +153,74 @@ class WindowsReleaseTests(unittest.TestCase):
                 with verified_release(self.api, self.api.src, sources, self.api.raw):
                     self.fail("Changed release bytes passed validation")
             self.assertEqual(native.call_count, 1)
+
+    def test_candidate_receipt_records_only_the_four_canonical_distributions_and_catalogs(self):
+        self.assertEqual(assets_for(VERSION), PREVIEW_ASSETS)
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as workspace:
+            folder = Path(workspace)
+            for name in PREVIEW_ASSETS:
+                (folder / name).write_bytes(self.api.bytes[artifact_url(17, name)])
+            stale = folder / "RiverSwarm-0.1.0-windows-x64.msi"
+            stale.write_bytes(b"retired installer")
+            with ExitStack() as mocks:
+                mocks.enter_context(patch("windows_candidate.OUTPUT", folder))
+                mocks.enter_context(patch("windows_candidate.admission", return_value=(VERSION, SHA)))
+                mocks.enter_context(patch("windows_candidate.validate_metadata_commit", return_value=PARENT))
+                mocks.enter_context(patch.dict(os.environ, {"CI_JOB_ID": "17", "CI_PIPELINE_ID": "10"}))
+                with self.assertRaisesRegex(MirrorError, "only the Windows setup EXE"):
+                    candidate("record")
+                self.assertFalse((folder / RECORD).exists())
+                stale.unlink()
+                candidate("record")
+            evidence = validate_record((folder / RECORD).read_bytes(), 17, SHA, VERSION)
+            self.assertEqual(evidence, self.api.record["assets"])
+
+    def test_mirror_uploads_only_the_verified_setup_zip_and_catalog_bytes(self):
+        api = self.api
+        uploaded = {}
+        store_asset = api.upload
+
+        def upload(url, stream, size):
+            contents = stream.read()
+            asset = store_asset(url, io.BytesIO(contents), size)
+            uploaded[asset["name"]] = contents
+            return asset
+
+        api.upload = upload
+        for name in PREVIEW_ASSETS:
+            contents = b"\0" + name.encode() + b"\xff"
+            api.bytes[artifact_url(17, name)] = contents
+            api.record["assets"][name] = {"size": len(contents), "sha256": hashlib.sha256(contents).hexdigest()}
+        api.bytes[artifact_url(17, RECORD)] = json.dumps(api.record).encode()
+        with patch("verified_release.verify_native") as verifier:
+            self.assertEqual(reconcile_all(api, NOW), 1)
+            verifier.assert_called_once()
+        self.assertEqual(set(api.files), set(PREVIEW_ASSETS))
+        for name in PREVIEW_ASSETS:
+            exact = api.bytes[artifact_url(17, name)]
+            self.assertEqual(uploaded[name], exact)
+            self.assertEqual(api.files[name]["size"], len(exact))
+            self.assertEqual(api.files[name]["digest"], "sha256:" + hashlib.sha256(exact).hexdigest())
+        self.assertEqual(api.dest["body"], NOTES)
+        self.assertTrue(api.dest["prerelease"])
+        self.assertEqual(api.dest["make_latest"], "false")
+
+    def test_msi_links_or_old_signed_inventory_fail_before_any_public_upload(self):
+        for location in ("link", "receipt"):
+            api = Candidate()
+            for original in PREVIEW_ASSETS[:2]:
+                legacy = original.replace("-setup.exe", ".msi")
+                if location == "receipt":
+                    api.record["assets"][legacy] = api.record["assets"].pop(original)
+                else:
+                    row = next(item for item in api.links if item["name"] == original)
+                    row.update(name=legacy, url=artifact_url(17, legacy))
+            api.bytes[artifact_url(17, RECORD)] = json.dumps(api.record).encode()
+            with self.subTest(location=location), patch("verified_release.verify_native") as verifier:
+                with self.assertRaises(MirrorError):
+                    reconcile_all(api, NOW)
+                verifier.assert_not_called()
+                self.assertEqual(api.writes(), [])
 
     def test_unsupported_unsigned_or_malformed_releases_never_create_github_draft(self):
         for change in ("missing", "job", "notes", "decode", "json", "protect", "trust"):

@@ -100,11 +100,14 @@ def candidate(mode):
     if mode != "record":
         raise MirrorError("Unknown Windows candidate operation.")
     root = Path(OUTPUT)
+    names = assets_for(version)
+    if {item.name for item in root.iterdir()} != set(names):
+        raise MirrorError("Candidate output must contain only the Windows setup EXE, portable ZIP and their catalogs.")
     metadata = {
         "schema": 1, "project_id": 337, "ref": "main", "job_name": JOB,
         "job_id": int(os.environ["CI_JOB_ID"]), "pipeline_id": int(os.environ["CI_PIPELINE_ID"]),
         "version": version, "commit": commit, "source_parent": parent,
-        "assets": {name: file_info(root / name) for name in assets_for(version)},
+        "assets": {name: file_info(root / name) for name in names},
     }
     with (root / RECORD).open("x", encoding="utf-8", newline="\n") as file:
         json.dump(metadata, file, ensure_ascii=True, indent=2)

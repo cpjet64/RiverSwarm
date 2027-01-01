@@ -12,7 +12,12 @@ Push to the private GitLab project `cpjet64/riverswarm`, project ID 337. Its dow
 
 Prepare the exact versioned release from a validated `main` commit. The candidate commit updates the Cargo version, lockfile version and dated `CHANGELOG.md` section. Use the subject `Prepare Windows release v<VERSION>`. Push that commit to private GitLab. The protected Windows job builds the release files, signs them and records their digests. Exercise those candidate bytes before creating the release tag.
 
-When publication is approved, create the protected annotated version tag on the accepted candidate commit. Use the annotation `Windows candidate job: <job ID>` to identify the exact verified job. The pipeline retrieves the same signed files, verifies them and uses the corresponding changelog entry for the release notes. The public release includes the MSI, portable ZIP and a detached Windows catalog for each. The v0.1.0 Windows development preview is a GitHub prerelease and is excluded from stable update checks.
+When publication is approved, create the protected annotated version tag on the accepted candidate commit. Use the annotation `Windows candidate job: <job ID>` to identify the exact verified job. The pipeline retrieves the signed files from that job and copies the tagged changelog entry into the release notes. GitHub publishes the v0.1.0 Windows development preview as a prerelease, outside the stable update channel.
+
+| Windows x64 download | Catalog covering the exact download bytes |
+| --- | --- |
+| `RiverSwarm-<version>-windows-x64-setup.exe` | `RiverSwarm-<version>-windows-x64-setup.exe.cat` |
+| `RiverSwarm-<version>-windows-x64.zip` | `RiverSwarm-<version>-windows-x64.zip.cat` |
 
 ### Git references
 
