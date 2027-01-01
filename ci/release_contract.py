@@ -27,22 +27,21 @@ PREVIEW = ("Windows development preview — for disposable test environments onl
 
 
 def version_of(tag):
+    # Match the desktop updater's 128-byte version limit and Rust SemVer's u64 core.
+    if isinstance(tag, str) and len(tag) > 129:
+        raise MirrorError("Windows release versions must fit the updater's 128-byte limit.")
     match = SEMVER.fullmatch(tag) if isinstance(tag, str) else None
     if not match or (match[2] and any(p.isdigit() and p.startswith("0") and len(p) > 1
                                       for p in match[2].split("."))):
         raise MirrorError("Windows release tags must be valid v-prefixed SemVer versions.")
-    core = match[1].split(".")
-    if any(len(number) > 5 for number in core):
-        raise MirrorError("Version exceeds Windows Installer's numeric limits.")
-    major, minor, patch = map(int, core)
-    if major > 255 or minor > 255 or patch > 65535:
-        raise MirrorError("Version exceeds Windows Installer's numeric limits.")
+    if any(int(number) >= 2**64 for number in match[1].split(".")):
+        raise MirrorError("A release version component exceeds Rust SemVer's u64 range.")
     return tag[1:]
 
 
 def assets_for(version):
     stem = f"RiverSwarm-{version}-windows-x64"
-    return tuple(stem + suffix for suffix in (".msi", ".msi.cat", ".zip", ".zip.cat"))
+    return tuple(stem + suffix for suffix in ("-setup.exe", "-setup.exe.cat", ".zip", ".zip.cat"))
 
 
 def release_title(version):
@@ -106,7 +105,7 @@ def artifact_url(job, name):
 
 def source_job(sources, version):
     if set(sources) != set(assets_for(version)):
-        raise MirrorError("The release must contain the signed Windows MSI, ZIP and both catalogs.")
+        raise MirrorError("The release must contain the signed Windows setup EXE, portable ZIP and both catalogs.")
     job_ids = set()
     for name, row in sources.items():
         match = re.fullmatch(re.escape(PROJECT) + r"/jobs/([1-9][0-9]*)/artifacts/.+", row["url"])

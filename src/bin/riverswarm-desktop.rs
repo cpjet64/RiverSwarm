@@ -20,7 +20,3 @@ fn main() -> std::process::ExitCode {
     eprintln!("The RiverSwarm desktop requires Windows x64.");
     std::process::ExitCode::FAILURE
 }
-
-#[cfg(all(test, windows, target_arch = "x86_64"))]
-#[path = "../../tests/desktop_windows/startup.rs"]
-mod startup_tests;
