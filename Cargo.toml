@@ -13,6 +13,11 @@ name = "riverswarm-desktop"
 path = "src/bin/riverswarm-desktop.rs"
 required-features = ["windows-desktop"]
 
+[[bin]]
+name = "riverswarm-update"
+path = "src/bin/riverswarm-update.rs"
+required-features = ["windows-desktop"]
+
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 libloading = "0.8.9"
 semver = { version = "1", optional = true }
