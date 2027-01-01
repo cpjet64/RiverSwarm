@@ -1,5 +1,4 @@
 //! Windows x64 installation and portable-update transactions.
-mod archive;
 mod fsops;
 mod setup;
 mod transaction;
@@ -11,6 +10,7 @@ use std::{cmp::Ordering, fs, path::Path};
 
 use super::{compare_versions, download::VerifiedDownload, file_sha256};
 use riverswarm::install::Scope;
+use riverswarm::package as archive;
 use riverswarm::update_trust::verify_package;
 
 pub(super) const FILES: [&str; 5] = [

@@ -72,6 +72,30 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn setup_resource_rejects_trailing_bytes_and_paths_outside_the_payload() {
+    let f = Fixture::new();
+    f.pack(&FILES, CompressionMethod::Deflated);
+    let mut bytes = fs::read(&f.archive).unwrap();
+    bytes.push(0);
+    assert!(unpack_resource(&bytes, &f.destination).is_err());
+    bytes.pop();
+    unpack_resource(&bytes, &f.destination).unwrap();
+    for name in FILES {
+        assert_eq!(
+            fs::read(f.destination.join(name)).unwrap(),
+            format!("payload for {name}").as_bytes()
+        );
+    }
+    let f = Fixture::new();
+    f.pack(
+        &["../x", FILES[1], FILES[2], FILES[3], FILES[4]],
+        CompressionMethod::Stored,
+    );
+    assert!(unpack_resource(&fs::read(&f.archive).unwrap(), &f.destination).is_err());
+    assert!(!f.base.join("x").exists());
+}
+
+#[test]
 fn stored_and_deflated_releases_have_exact_bytes() {
     for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
         let fixture = Fixture::new();

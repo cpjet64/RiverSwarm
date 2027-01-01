@@ -1,3 +1,4 @@
+//! Strict, shared reader for the installed resource and portable download.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -51,8 +52,8 @@ fn dword(bytes: &[u8]) -> u32 {
 
 // Bound parser allocations and check the raw central record count, before ZipArchive
 // indexes entries by name. Duplicate records must not collapse to a valid inventory.
-fn central_count(file: &mut File) -> io::Result<usize> {
-    let size = file.metadata()?.len();
+fn central_count(file: &mut (impl Read + Seek)) -> io::Result<usize> {
+    let size = file.seek(SeekFrom::End(0))?;
     if !(FOOTER_LEN as u64..=MAX_BYTES).contains(&size) {
         return Err(invalid("unexpected ZIP length"));
     }
@@ -93,7 +94,7 @@ fn central_count(file: &mut File) -> io::Result<usize> {
     Ok(count)
 }
 
-fn check_inventory(zip: &mut ZipArchive<File>, count: usize) -> io::Result<()> {
+fn check_inventory(zip: &mut ZipArchive<impl Read + Seek>, count: usize) -> io::Result<()> {
     if zip.len() != count || zip.has_overlapping_files()? {
         return Err(invalid("duplicate or overlapping ZIP entries"));
     }
@@ -144,12 +145,8 @@ fn check_inventory(zip: &mut ZipArchive<File>, count: usize) -> io::Result<()> {
     Ok(())
 }
 
-fn extract(archive: &Path, root: &Path) -> io::Result<()> {
-    let _root_guard = pin_directory(root)?;
-    if fs::read_dir(root)?.next().transpose()?.is_some() {
-        return Err(invalid("ZIP staging directory must be empty"));
-    }
-    let mut file = OpenOptions::new()
+fn open(archive: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
         .read(true)
         .share_mode(SHARE_READ)
         .custom_flags(OPEN_REPARSE_POINT)
@@ -157,6 +154,14 @@ fn extract(archive: &Path, root: &Path) -> io::Result<()> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 {
         return Err(invalid("expected a regular release ZIP"));
+    }
+    Ok(file)
+}
+
+fn extract(mut file: impl Read + Seek, root: &Path) -> io::Result<()> {
+    let _root_guard = pin_directory(root)?;
+    if fs::read_dir(root)?.next().transpose()?.is_some() {
+        return Err(invalid("ZIP staging directory must be empty"));
     }
     let count = central_count(&mut file)?;
     let mut zip = ZipArchive::new(file)?;
@@ -182,10 +187,16 @@ fn extract(archive: &Path, root: &Path) -> io::Result<()> {
 }
 
 // The caller owns the private staging parent and discards incomplete candidates on error.
-pub(super) fn unpack(archive: &Path, new_root: &Path) -> Result<(), String> {
-    extract(archive, new_root).map_err(|error| format!("Cannot extract portable update: {error}"))
+pub fn unpack(archive: &Path, new_root: &Path) -> Result<(), String> {
+    open(archive)
+        .and_then(|file| extract(file, new_root))
+        .map_err(|error| format!("Cannot extract portable update: {error}"))
+}
+
+pub fn unpack_resource(bytes: &[u8], new_root: &Path) -> Result<(), String> {
+    extract(io::Cursor::new(bytes), new_root)
+        .map_err(|error| format!("Cannot extract RiverSwarm Setup: {error}"))
 }
 
 #[cfg(test)]
-#[path = "archive_tests.rs"]
 mod tests;
