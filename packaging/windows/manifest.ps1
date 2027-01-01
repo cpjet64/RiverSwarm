@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Layout.ps1')
-[void](Get-MsiVersion $Version)
+Assert-ReleaseVersion $Version
 $root = (Assert-PlainPath $PayloadDirectory).FullName
 # A detached catalog must never be reused after editing its member.
 if (Test-Path -LiteralPath (Join-Path $root $catalogName)) { throw 'Use a fresh staging tree before signing.' }

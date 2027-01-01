@@ -71,6 +71,34 @@ function Test-PackageCatalog {
     }
 }
 
+function Test-SetupDigestRecord {
+    $scratch = New-SigningScratch
+    $dir = [IO.Directory]::CreateDirectory((Join-Path $scratch 'member')).FullName
+    $name = 'RiverSwarm-0.1.0-rc.1-windows-x64-setup.exe'
+    $setup = Join-Path $scratch $name
+    $record = Join-Path $dir ($name + '.sha256.bin')
+    $cat = Join-Path $scratch ($name + '.cat')
+    try {
+        [IO.File]::Copy((Join-Path ([Environment]::SystemDirectory) 'whoami.exe'), $setup)
+        $rawHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+        $text = [Text.Encoding]::ASCII.GetBytes($rawHash)
+        if ($text.Length -ne 64) { throw 'Incorrect setup digest encoding.' }
+        [IO.File]::WriteAllBytes($record, $text)
+        [void](New-FileCatalog -CatalogVersion 2.0 -CatalogFilePath $cat -Path $dir)
+        Invoke-RiverCatalog $setup $cat
+        $stream = [IO.File]::Open($setup, 'Append', 'Write')
+        try { $stream.WriteByte(0) } finally { $stream.Dispose() }
+        Expect-Failure { Invoke-RiverCatalog $setup $cat } 'expected file and digest'
+    } finally {
+        [IO.File]::Delete($cat)
+        [IO.File]::Delete($record)
+        [IO.Directory]::Delete($dir)
+        [IO.File]::Delete($setup)
+        [IO.Directory]::Delete($scratch)
+    }
+}
+
 Test-TrustBundle
+Test-SetupDigestRecord
 Test-PackageCatalog
 Write-Host 'Verified the public pins and SHA-256 catalog gates, including rejection of tampering, extra members and unsigned catalogs.'

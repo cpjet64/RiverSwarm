@@ -21,6 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows clippy failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Windows Rust tests failed.' }
 Invoke-RiverPython -Arguments @('-m','unittest','discover','-s','tests','-p','test_*.py')
 if ($LASTEXITCODE -ne 0) { throw 'Windows CI helper tests failed.' }
+Invoke-ReleaseScript "$pack/tests/test-packaging.ps1" @{}
 & cargo build --locked --release --bins --features windows-desktop
 if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
 Invoke-ReleaseScript "$pack/stage.ps1" @{
@@ -35,7 +36,6 @@ foreach ($exe in @('riverswarm.exe','riverswarm-desktop.exe','updater/riverswarm
     Invoke-ReleaseScript "$policy/sign-file.ps1" @{Path=$installed}
     Copy-Item -LiteralPath $installed -Destination $portable -Force -ErrorAction Stop
 }
-Invoke-ReleaseScript "$policy/sign-file.ps1" @{Path=(Join-Path $stage 'tools/ReleaseGuard.exe')}
 foreach ($kind in @('installed','portable')) {
     $payload = Join-Path $stage $kind
     Invoke-ReleaseScript "$pack/manifest.ps1" @{
@@ -45,15 +45,10 @@ foreach ($kind in @('installed','portable')) {
         Path="$payload/riverswarm-package.json"; Catalog="$payload/riverswarm-package.cat"
     }
 }
-Use-PinnedWix $scratch {
-    param($wix)
-    Invoke-ReleaseScript "$pack/package.ps1" @{
-        Version=$version; Stage=$stage; OutputDirectory=$output; WixPath=$wix
-    }
-}
+Invoke-ReleaseScript "$pack/package.ps1" @{Version=$version; Stage=$stage; OutputDirectory=$output}
 $base = Join-Path $output "RiverSwarm-$version-windows-x64"
-Invoke-ReleaseScript "$policy/sign-file.ps1" @{Path="$base.msi"}
-foreach ($suffix in @('.msi','.zip')) {
+Invoke-ReleaseScript "$policy/sign-file.ps1" @{Path="$base-setup.exe"}
+foreach ($suffix in @('-setup.exe','.zip')) {
     Invoke-ReleaseScript "$policy/sign-catalog.ps1" @{Path="$base$suffix"; Catalog="$base$suffix.cat"}
 }
 Invoke-RiverPython ci/windows_candidate.py record
