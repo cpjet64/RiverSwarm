@@ -84,7 +84,9 @@ fn after_exit(root: &Path, result: Result<(), String>) -> Result<(), String> {
 fn enter_verified_stage(entry: &Path) -> Result<(), String> {
     handoff::verify_copy(entry)?;
     let own_image = std::env::current_exe().map_err(|e| e.to_string())?;
-    let stage = own_image.parent().ok_or("Missing updater stage directory.")?;
+    let stage = own_image
+        .parent()
+        .ok_or("Missing updater stage directory.")?;
     // Windows retains an open directory handle for a process's working directory.
     // Leave the live package before its MSI or portable files can be replaced.
     std::env::set_current_dir(stage).map_err(|e| e.to_string())
