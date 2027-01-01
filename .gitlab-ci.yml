@@ -56,6 +56,25 @@ macos-protected:
   dependencies: []
   timeout: 45 minutes
 
+windows-catalog-diagnostic:
+  extends: .windows-release
+  stage: candidate
+  timeout: 10 minutes
+  resource_group: windows-release-signing
+  variables:
+    GIT_STRATEGY: clone
+  rules:
+    - if: '$CI_PROJECT_ID == "337" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: true
+  script:
+    - '& .\ci\diagnostics\probe.ps1'
+  artifacts:
+    when: on_failure
+    access: maintainer
+    expire_in: 1 day
+    paths: [dist/catalog-diagnostics/returned.cat]
+
 windows-release-candidate:
   extends: .windows-release
   stage: candidate
