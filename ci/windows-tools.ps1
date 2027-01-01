@@ -33,17 +33,18 @@ function Use-PinnedWix {
     $dir = Join-Path $Scratch ([Guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $dir -ErrorAction Stop
     $zip = Join-Path $dir 'wix-tool.zip'
-    $url = 'https://api.nuget.org/v3-flatcontainer/wix/5.0.2/wix.5.0.2.nupkg'
+    $url = 'https://api.nuget.org/v3-flatcontainer/wixtoolset.sdk/5.0.2/wixtoolset.sdk.5.0.2.nupkg'
     $retain = $false
     try {
         Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip -TimeoutSec 120 -MaximumRedirection 0
         $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-        if ($sha -ne 'F30EF0C74E2A986126539C5780BE93AC24E8136EAF723B1937B26272703AE173') {
+        if ($sha -ne 'E0F1F6003BABB38772E5791B0F41705DD324C74DCED9DA5F6E67D20A411867D8') {
             throw 'WiX distribution digest differs from the pinned 5.0.2 release.'
         }
         $files = Join-Path $dir 'files'
         Expand-Archive -LiteralPath $zip -DestinationPath $files -ErrorAction Stop
-        $binary = Join-Path $files 'tools/net6.0/any/wix.dll'
+        # WiX's SDK ships a .NET Framework CLI that runs on the Windows runner without dotnet.
+        $binary = Join-Path $files 'tools/net472/x64/wix.exe'
         if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'Pinned WiX is incomplete.' }
         & $Action $binary
     } catch {
