@@ -29,6 +29,9 @@ def verified_target(client, tag, expected):
     if not re.fullmatch("[a-f0-9]{40}", expected):
         raise MirrorError("Invalid GitLab commit identity.")
     obj = client.json("GET", f"{GITHUB}/git/ref/tags/{tag_segment(tag)}")["object"]
+    canonical = client.json("GET", f"{PROJECT}/repository/tags/{tag_segment(tag)}")
+    if canonical["target"] != obj["sha"]:
+        raise MirrorError(f"GitHub's raw tag object for {tag} differs from GitLab.")
     seen = set()
     while obj["type"] == "tag":
         sha = obj["sha"]

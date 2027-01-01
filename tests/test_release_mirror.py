@@ -32,6 +32,7 @@ class Services:
         self.dest = None
         self.files = {}
         self.tag = {"type": "tag", "sha": TAG_OBJ}
+        self.canonical_oid = TAG_OBJ
         self.peeled = {"type": "commit", "sha": SHA}
         self.calls = []
         self.interrupt = False
@@ -54,6 +55,8 @@ class Services:
             return copy.deepcopy(self.src)
         if url.startswith(GITHUB + "/git/ref/tags/"):
             return {"object": self.tag}
+        if url.startswith(PROJECT + "/repository/tags/"):
+            return {"target": self.canonical_oid}
         if url == GITHUB + "/git/tags/" + TAG_OBJ:
             return {"object": self.peeled}
         if (method, url) == ("POST", GITHUB + "/releases"):
@@ -130,6 +133,7 @@ class ReleaseTests(unittest.TestCase):
         self.api.src["released_at"] = "2026-01-01T00:00:00Z"
         self.api.src["tag_name"] = "v1.0.0"
         self.api.tag = {"type": "commit", "sha": SHA}
+        self.api.canonical_oid = SHA
         reconcile(self.api, NOW)
         self.assertFalse(self.api.dest["prerelease"])
 
@@ -143,6 +147,12 @@ class ReleaseTests(unittest.TestCase):
     def test_foreign_draft_preserved(self):
         self.api.dest = {"id": 42, "tag_name": self.api.src["tag_name"], "draft": True, "body": "Mine"}
         with self.assertRaisesRegex(MirrorError, "separate GitHub draft"):
+            reconcile(self.api, NOW)
+        self.assertEqual(self.api.writes(), [])
+
+    def test_distinct_annotation_at_identical_commit_blocks_publication(self):
+        self.api.canonical_oid = "c" * 40
+        with self.assertRaisesRegex(MirrorError, "raw tag object"):
             reconcile(self.api, NOW)
         self.assertEqual(self.api.writes(), [])
 
