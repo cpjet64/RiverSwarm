@@ -5,6 +5,20 @@ use std::cmp::Ordering;
 pub const MAX_SOFTWARE: u64 = 1024 * 1024 * 1024;
 pub const MAX_CATALOG: u64 = 8 * 1024 * 1024;
 const MAX_NOTES: usize = 96 * 1024;
+pub(super) const SETUP_SUFFIX: &str = "-windows-x64-setup.exe";
+const PORTABLE_SUFFIX: &str = "-windows-x64.zip";
+
+pub(super) fn asset_version(name: &str) -> Option<&str> {
+    let base = name
+        .strip_suffix(".cat")
+        .unwrap_or(name)
+        .strip_prefix("RiverSwarm-")?;
+    let version = base
+        .strip_suffix(SETUP_SUFFIX)
+        .or_else(|| base.strip_suffix(PORTABLE_SUFFIX))?;
+    parse_version(version).ok()?;
+    Some(version)
+}
 
 pub fn parse_version(raw: &str) -> Result<Version, String> {
     if raw.len() > 128 {
@@ -86,8 +100,8 @@ fn validate_asset(
     Ok(a.clone())
 }
 
-fn pair(assets: &[Asset], version: &str, extension: &str) -> Result<Pair, String> {
-    let name = format!("RiverSwarm-{version}-windows-x64.{extension}");
+fn pair(assets: &[Asset], version: &str, suffix: &str) -> Result<Pair, String> {
+    let name = format!("RiverSwarm-{version}{suffix}");
     Ok(Pair {
         package: validate_asset(assets, version, &name, MAX_SOFTWARE)?,
         catalog: validate_asset(assets, version, &format!("{name}.cat"), MAX_CATALOG)?,
@@ -128,7 +142,7 @@ pub fn offer(response: Option<&[u8]>, current: &str) -> Result<Option<Release>, 
     Ok(Some(Release {
         version: version.into(),
         notes: metadata.body,
-        installed: pair(&metadata.assets, version, "msi")?,
-        portable: pair(&metadata.assets, version, "zip")?,
+        installed: pair(&metadata.assets, version, SETUP_SUFFIX)?,
+        portable: pair(&metadata.assets, version, PORTABLE_SUFFIX)?,
     }))
 }

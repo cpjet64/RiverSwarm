@@ -154,19 +154,8 @@ impl Cache {
     }
 }
 
-fn basename(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("RiverSwarm-") else {
-        return false;
-    };
-    [".msi", ".zip", ".msi.cat", ".zip.cat"].iter().any(|ext| {
-        rest.strip_suffix(ext)
-            .and_then(|s| s.strip_suffix("-windows-x64"))
-            .is_some_and(|version| version.len() <= 128 && semver::Version::parse(version).is_ok())
-    })
-}
-
 pub fn begin(receipt: &mut File, directory: &Path, name: &str) -> Result<File, String> {
-    if !basename(name) {
+    if super::super::release::asset_version(name).is_none() {
         return Err("Invalid Windows release filename.".into());
     }
     let file = local_file(&directory.join(name), GENERIC_WRITE, true).map_err(|e| e.to_string())?;
@@ -235,7 +224,10 @@ pub fn reclaim(path: &Path) -> Result<(), String> {
     let mut owned = vec![];
     for row in lines.lines() {
         let (id, name) = row.split_once(' ').ok_or("Invalid download receipt.")?;
-        if !basename(name) || id.len() != 40 || owned.len() >= 2 {
+        if super::super::release::asset_version(name).is_none()
+            || id.len() != 40
+            || owned.len() >= 2
+        {
             return Err("Invalid download receipt.".into());
         }
         match local_file(&path.join(name), DELETE | FILE_READ_ATTRIBUTES, false) {

@@ -25,21 +25,8 @@ fn original_path(url: &str) -> Result<&str, String> {
     let decode_plus = |s: &str| s.replace("%2B", "+").replace("%2b", "+");
     let tag = decode_plus(tag);
     let version = tag.strip_prefix('v').ok_or_else(invalid)?;
-    if version.is_empty()
-        || version.len() > 128
-        || !version.as_bytes()[0].is_ascii_digit()
-        || !version
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b".+-".contains(&c))
-    {
-        return Err(invalid());
-    }
-    let stem = format!("RiverSwarm-{version}-windows-x64.");
     let name = decode_plus(name);
-    if !matches!(
-        name.strip_prefix(&stem),
-        Some("msi" | "zip" | "msi.cat" | "zip.cat")
-    ) {
+    if super::release::asset_version(&name) != Some(version) {
         return Err(invalid());
     }
     Ok(&url["https://github.com".len()..])

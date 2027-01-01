@@ -4,8 +4,8 @@ use std::io::Cursor;
 #[test]
 fn downloads_only_exact_assets_for_the_version_in_the_tag() {
     let version = "1.21.0-rc.1%2B13";
-    for ext in ["msi", "zip", "msi.cat", "zip.cat"] {
-        let url = format!("{ORIGIN}v{version}/RiverSwarm-{version}-windows-x64.{ext}");
+    for suffix in ["-setup.exe", ".zip", "-setup.exe.cat", ".zip.cat"] {
+        let url = format!("{ORIGIN}v{version}/RiverSwarm-{version}-windows-x64{suffix}");
         assert_eq!(
             original_path(&url).unwrap(),
             url.strip_prefix("https://github.com").unwrap()
@@ -24,6 +24,9 @@ fn downloads_only_exact_assets_for_the_version_in_the_tag() {
         format!("{valid}?sig=x"),
         format!("{valid}#fragment"),
         format!("{valid}.ps1"),
+        valid.replace(".zip", ".exe"),
+        valid.replace(".zip", ".msi"),
+        valid.replace(".zip", "-setup.exe.zip"),
     ] {
         assert!(original_path(&url).is_err(), "unexpected asset accepted");
     }
