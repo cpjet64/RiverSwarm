@@ -1,0 +1,9 @@
+[package]
+name = "riverswarm"
+version = "0.1.0-dev"
+edition = "2024"
+publish = false
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+libloading = "0.8.9"
+windows-sys = { version = "0.61.2", features = ["Win32_System_Hypervisor", "Win32_System_Memory"] }

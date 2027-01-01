@@ -1,0 +1,61 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"'
+    - when: never
+
+stages: [verify, mirror]
+
+.verify:
+  stage: verify
+  script:
+    - export PATH="$HOME/.cargo/bin:$PATH"
+    - cargo fmt --all --check
+    - cargo clippy --locked --all-targets -- -D warnings
+    - cargo test --locked --all-targets
+    - python3 -B -m unittest discover -s tests -p 'test_*.py'
+    - cargo build --locked --release
+    - ./target/release/riverswarm --version
+
+.ordinary:
+  extends: .verify
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_COMMIT_REF_PROTECTED != "true"'
+
+.protected:
+  extends: .verify
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_REF_PROTECTED == "true"'
+
+debian:
+  extends: .ordinary
+  tags: [debian-unprotected]
+
+macos:
+  extends: .ordinary
+  tags: [macos-unprotected]
+
+debian-protected:
+  extends: .protected
+  tags: [debian-protected]
+
+macos-protected:
+  extends: .protected
+  tags: [macos-protected]
+
+mirror-releases:
+  stage: mirror
+  tags: [debian-protected]
+  environment:
+    name: github-release-mirror
+    action: access
+  resource_group: github-release-mirror
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "schedule")'
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG && $CI_PIPELINE_SOURCE == "push"'
+  script:
+    - python3 -B ci/release_mirror.py
