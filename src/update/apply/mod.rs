@@ -115,8 +115,10 @@ pub(super) fn install(
         // Setup reacquires the installer's maintenance lock and performs its own
         // registration check in the correct user or elevated system context.
         target.verify(root, expected_current)?;
-        setup::launch(asset, scope, expected_current, expected_new)?;
-        return target.verify(root, expected_new);
+        let outcome = setup::launch(asset, scope, expected_current, expected_new)?;
+        // A canceled administrator prompt leaves the old installation in place.
+        // Verify its original scope and version before allowing the desktop to reopen.
+        return target.verify(root, outcome.version(expected_current, expected_new));
     }
     let _root = fsops::lock_directory(root)?;
     Target::identify(root, "portable", expected_current)?.require_portable()?;

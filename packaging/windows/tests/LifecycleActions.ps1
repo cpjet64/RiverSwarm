@@ -18,6 +18,8 @@ function Get-ProbeFiles($Layout, [string]$Id) {
         (Join-Path $Layout.Root "operator-$Id.dat"),
         (Join-Path $Layout.Root "updater\custom-$Id.bin"),
         (Join-Path $Layout.Root "local-resources-$Id\resource.dat"),
+        (Join-Path $Layout.Root "cuda\local-$Id.dll"),
+        (Join-Path $Layout.Root "d3dlayers\local-$Id.dll"),
         (Join-Path $Layout.Data "lifecycle-$Id\saved-vm-state.bin")
     )
 }

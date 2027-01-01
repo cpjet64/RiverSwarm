@@ -1,6 +1,6 @@
 # RiverSwarm
 
-RiverSwarm is an independent Rust VM manager in development. The Windows x64 candidate includes the desktop, installer, portable package, updater and a Windows Hypervisor Platform diagnostic. Publication is on hold while we resolve an MSI rollback failure. See the [candidate changelog](CHANGELOG.md).
+RiverSwarm is an independent Rust VM manager in development. The Windows x64 preview includes a desktop, an updater and a Windows Hypervisor Platform diagnostic. Open the setup EXE and choose **Just for me** or **All users**, or extract the **portable ZIP** in a writable folder.
 
 **Development preview for disposable test environments only. Do not use it with live VMs, production workloads or valuable VM data.** The diagnostic executes a small guest program on one virtual CPU. Full guest OS installation and lifecycle management are still in development.
 
@@ -24,6 +24,8 @@ cargo clippy --locked --all-targets --features windows-desktop -- -D warnings
 cargo test --locked --all-targets --features windows-desktop
 py -3 -B -m unittest discover -s tests -p "test_*.py"
 cargo build --locked --release --bins --features windows-desktop
+py -3 -B tests/windows-delivery/setup_dialog.py --stub target/release/riverswarm-setup.exe --version (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+py -3 -B tests/windows-delivery/session_startup.py --application target/release/riverswarm-desktop.exe
 cargo test --locked --test commands private_vcpu_runs_arithmetic_and_halts -- --ignored --exact
 cargo test --locked --features windows-desktop --bin riverswarm-update reads_live_anonymous_release_metadata_and_validates_the_github_asset_redirect -- --ignored
 ```

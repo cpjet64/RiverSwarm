@@ -19,8 +19,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Formatting failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Windows clippy failed.' }
 & cargo test --locked --all-targets --features windows-desktop
 if ($LASTEXITCODE -ne 0) { throw 'Windows Rust tests failed.' }
-Invoke-RiverPython -Arguments @('-m','unittest','discover','-s','tests','-p','test_*.py')
-if ($LASTEXITCODE -ne 0) { throw 'Windows CI helper tests failed.' }
+foreach ($suite in @('tests','tests/windows-delivery','ci/signing/tests','ci/diagnostics/tests')) {
+    Invoke-RiverPython -Arguments @('-m','unittest','discover','-s',$suite,'-p','test_*.py')
+    if ($LASTEXITCODE -ne 0) { throw "Windows tests failed in $suite." }
+}
+Invoke-ReleaseScript "$policy/tests/catalog.tests.ps1" @{}
 Invoke-ReleaseScript "$pack/tests/test-packaging.ps1" @{}
 & cargo build --locked --release --bins --features windows-desktop
 if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }

@@ -16,3 +16,16 @@ Run the protected Windows candidate job on the reviewed commit. The build uses n
 ## Offline packaging tests
 
 Run `tests/test-packaging.ps1` in 64-bit Windows PowerShell. The test compiles an inert x64 Rust stub, generates test catalogs locally, and checks resource extraction, package integrity and release-gate rejection. It uses temporary files under the repository's ignored `.ci-cache` directory. Fixture packages have a distinct `Fixture-RiverSwarm-` filename prefix.
+
+## Maintenance and acceptance
+
+Run Setup without arguments for the scope selector. For unattended installation use `--scope user --quiet` or `--scope system --quiet`. Windows still requests administrator approval for system changes. Use `--repair` or `--uninstall` with the same scope and version. The updater supplies both `--update-from` and `--expected-version` and checks the signed installation again afterward. Setup refuses arbitrary destination paths and downgrades.
+
+The session lock allows multiple readers. Setup takes exclusive access before it prepares the backup and signed replacement. A flushed intent file records fixed-slot hashes and the before and after versions. Recovery works only inside the chosen installation, its matching Start menu location and its own registration. Keep the existing setup recovery folder if a replacement fails. Reopen the signed setup and choose the same scope.
+
+Run the following checks before tagging a release.
+
+1. Use `tests/windows-delivery/release.py --artifacts <directory> --version <version> --receipt <new-json>` from the project root for each protected candidate. This verifies signed downloads, inventories, installed and portable desktop behavior and setup cancellation. Keep the receipts with the private evidence.
+2. For the first preview, use `src/update/download/Test-SignedUpdatePair.ps1 -PreviousDirectory <rc-dir> -CurrentDirectory <preview-dir>` on the actual signed 0.1.0-rc.1 and 0.1.0 downloads. Require the four digest values and successful portable update, failure and recovery checks.
+3. Use a fresh disposable Windows 11 VM for installation tests. Copy both signed setups and matching receipts to read-only inputs. In each interactive profile, run `tests/New-Fixture.ps1` from the packaging directory with `-Scope`, `-PreviousSetup`, `-PreviousReceipt`, `-TargetSetup`, `-TargetReceipt`, a fresh `-WorkDirectory` and `-DisposableMachine`. Use one standard user and a separate administrator.
+4. Run `tests/test-lifecycle.ps1` with the same scope, work directory and disposable switch. Exercise `-Phase CleanCycle`. Install the previous download from the GUI in a normal session, observing the approval prompt for **All users**. Run `CapturePrevious`, `Exercise` and `Remove` as separate phases. System maintenance checks require the elevated administrator token. The standard user's `CheckPair` phase takes `-UserState` and `-SystemState` values of `Previous`, `Target` or `Removed`. Check coexistence before and after each scope changes. Preserve each phase receipt and verify no unrelated files, settings or data changed.

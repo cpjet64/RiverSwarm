@@ -5,8 +5,12 @@ $directory = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $directory 'common.ps1')
 
 function Expect-Failure([scriptblock]$Operation, [string]$Expected) {
+    $entryExitCode = Get-Variable -Name LASTEXITCODE -Scope Global -ValueOnly -ErrorAction SilentlyContinue
     try { & $Operation } catch {
         if ($_.Exception.Message -notmatch $Expected) { throw }
+        # An expected SDK rejection of an unsigned fixture can leave a nonzero
+        # native exit status in the parent CI shell. Restore it only on this match.
+        $global:LASTEXITCODE = $entryExitCode
         return
     }
     throw "Expected rejection matching $Expected."

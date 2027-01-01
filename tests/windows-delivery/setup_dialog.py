@@ -48,3 +48,41 @@ def check_cancel(setup, version, scratch):
             ui.checked(get_exit(app.process.process, ct.byref(code)))
             if code.value != 1223 or ui.processes(app.job).total != 1:
                 raise AssertionError(f"Cancel must exit 1223 without launching installation (got {code.value})")
+
+
+def smoke_test():
+    """Apply the release activation manifest to a local stub. Never press Install."""
+    import argparse
+    import os
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+    import zipfile
+
+    if os.name != "nt":
+        raise SystemExit("The Setup dialog requires Windows.")
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--stub", type=Path, required=True)
+    args.add_argument("--version", required=True)
+    options = args.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    tool = root / "packaging/windows/setup_resources.py"
+    cache = root / "target"
+    cache.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cache, prefix="setup-dialog-") as temp:
+        scratch = Path(temp)
+        stub = scratch / "fixture-setup.exe"
+        archive = scratch / "fixture.zip"
+        shutil.copyfile(options.stub.resolve(strict=True), stub)
+        with zipfile.ZipFile(archive, "x") as payload:
+            payload.writestr("fixture.txt", b"No installable payload.")
+        subprocess.run([sys.executable, "-B", tool, "embed", stub, archive],
+                       check=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+        check_cancel(stub, options.version, scratch)
+    print("Verified both setup choices and cancellation without installing or requesting elevation.")
+
+
+if __name__ == "__main__":
+    smoke_test()

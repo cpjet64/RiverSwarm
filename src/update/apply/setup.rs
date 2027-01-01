@@ -50,10 +50,25 @@ fn command(path: &Path, scope: Scope, old: &str, new: &str) -> Result<Command, S
     Ok(command)
 }
 
-fn check_exit(code: Option<i32>) -> Result<(), String> {
+#[derive(Debug, PartialEq)]
+pub(super) enum Outcome {
+    Updated,
+    Cancelled,
+}
+
+impl Outcome {
+    pub(super) fn version<'a>(&self, current: &'a str, new: &'a str) -> &'a str {
+        match self {
+            Self::Updated => new,
+            Self::Cancelled => current,
+        }
+    }
+}
+
+fn check_exit(code: Option<i32>) -> Result<Outcome, String> {
     match code {
-        Some(0) => Ok(()),
-        Some(1223) => Err("The update was canceled. Windows did not grant elevation.".into()),
+        Some(0) => Ok(Outcome::Updated),
+        Some(1223) => Ok(Outcome::Cancelled),
         Some(other) => Err(format!("RiverSwarm setup exited with code {other}.")),
         None => Err("RiverSwarm setup exited without a result.".into()),
     }
@@ -64,7 +79,7 @@ pub(super) fn launch(
     scope: Scope,
     old: &str,
     new: &str,
-) -> Result<(), String> {
+) -> Result<Outcome, String> {
     // The guard stays borrowed until setup and any elevation it requested have finished.
     let status = command(asset.path(), scope, old, new)?
         .status()
@@ -155,9 +170,11 @@ mod tests {
     }
 
     #[test]
-    fn only_zero_means_setup_completed() {
-        assert!(check_exit(Some(0)).is_ok());
-        assert!(check_exit(Some(1223)).unwrap_err().contains("canceled"));
+    fn cancellation_reopens_only_the_previous_version() {
+        let completed = check_exit(Some(0)).unwrap();
+        let cancelled = check_exit(Some(1223)).unwrap();
+        assert_eq!(completed.version("0.1.0", "0.1.1"), "0.1.1");
+        assert_eq!(cancelled.version("0.1.0", "0.1.1"), "0.1.0");
         assert!(check_exit(Some(1)).unwrap_err().contains('1'));
         assert!(check_exit(Some(3010)).is_err());
         assert!(check_exit(None).is_err());
