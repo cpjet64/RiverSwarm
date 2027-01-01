@@ -16,6 +16,7 @@ def fixture(certificates, content_oid=MICROSOFT_CTL):
     return tlv(0x30, tlv(6, SIGNED_DATA) + tlv(0xA0, tlv(0x30, signed)))
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows signing diagnostics")
 class CatalogEvidenceTests(unittest.TestCase):
     def test_reports_original_order(self):
         certificates = [tlv(0x30, b"b"), tlv(0x30, b"a")]
