@@ -3,6 +3,7 @@
 
 mod catalog;
 mod digest;
+mod executable;
 mod locks;
 mod manifest;
 #[cfg(test)]
@@ -36,6 +37,18 @@ impl VerifiedPackage {
 pub struct VerifiedAsset {
     digest: [u8; 32],
     _held: HeldFiles,
+}
+
+/// Pins a plain local directory and its ancestors against rename or deletion.
+#[must_use]
+pub struct DirectoryGuard {
+    _held: HeldFiles,
+}
+
+pub fn pin_directory(path: &Path) -> Result<DirectoryGuard, String> {
+    Ok(DirectoryGuard {
+        _held: HeldFiles::lock_root(path)?,
+    })
 }
 
 impl VerifiedAsset {
@@ -92,17 +105,57 @@ fn hold_matching_file(
     Ok(())
 }
 
-/// Authenticate an exact MSI or portable ZIP and its sibling SHA-256 catalog. Both
+/// Verify a local setup EXE under its current name. Keep the guard while copying
+/// or starting the image. Compare whole-file digests when rechecking a copy.
+pub fn verify_setup(image: &Path) -> Result<VerifiedAsset, String> {
+    let parent = image.parent().ok_or("Missing setup directory.")?;
+    let mut held = HeldFiles::lock_file_parent(parent)?;
+    let digest = executable::verified_digest(&mut held, image)?;
+    Ok(VerifiedAsset {
+        digest,
+        _held: held,
+    })
+}
+
+/// Authenticate an exact setup EXE or portable ZIP and its sibling SHA-256 catalog. Both
 /// filenames must match the stable release asset names selected by the caller.
 pub fn verify_asset(
     file: &Path,
     cat: &Path,
     expected_basename: &str,
 ) -> Result<VerifiedAsset, String> {
-    let raw = expected_basename
+    let setup = is_setup_release(expected_basename)?;
+    let parent = file.parent().ok_or("Missing release asset directory.")?;
+    let cat_name = format!("{expected_basename}.cat");
+    if file.file_name().and_then(|n| n.to_str()) != Some(expected_basename)
+        || cat.parent() != Some(parent)
+        || cat.file_name().and_then(|n| n.to_str()) != Some(cat_name.as_str())
+    {
+        return Err("The downloaded files do not have the expected release names.".into());
+    }
+    let mut held = HeldFiles::lock_root(parent)?;
+    held.lock_file(cat, CAT_LIMIT)?;
+    let digest = if setup {
+        let raw = executable::verified_digest(&mut held, file)?;
+        let record = executable::hash_record_digest(&raw)?;
+        catalog::verify_member(cat, &record, &format!("{expected_basename}.sha256"))?;
+        raw
+    } else {
+        let raw = held.hold_digest(file, ASSET_LIMIT)?;
+        catalog::verify_member(cat, &raw, expected_basename)?;
+        raw
+    };
+    Ok(VerifiedAsset {
+        digest,
+        _held: held,
+    })
+}
+
+fn is_setup_release(name: &str) -> Result<bool, String> {
+    let raw = name
         .strip_prefix("RiverSwarm-")
         .ok_or("Unexpected RiverSwarm release asset name.")?;
-    let (version, installed) = if let Some(version) = raw.strip_suffix("-windows-x64.msi") {
+    let (version, setup) = if let Some(version) = raw.strip_suffix("-windows-x64-setup.exe") {
         (version, true)
     } else {
         (
@@ -111,24 +164,6 @@ pub fn verify_asset(
             false,
         )
     };
-    let parent = file.parent().ok_or("Missing release asset directory.")?;
-    let cat_name = format!("{expected_basename}.cat");
-    if semver::Version::parse(version).is_err()
-        || file.file_name().and_then(|n| n.to_str()) != Some(expected_basename)
-        || cat.parent() != Some(parent)
-        || cat.file_name().and_then(|n| n.to_str()) != Some(cat_name.as_str())
-    {
-        return Err("The downloaded files do not have the expected release names.".into());
-    }
-    let mut held = HeldFiles::lock_root(parent)?;
-    held.lock_file(cat, CAT_LIMIT)?;
-    let digest = held.hold_digest(file, ASSET_LIMIT)?;
-    catalog::verify_member(cat, &digest, expected_basename)?;
-    if installed {
-        catalog::verify_image(file)?;
-    }
-    Ok(VerifiedAsset {
-        digest,
-        _held: held,
-    })
+    semver::Version::parse(version).map_err(|_| "Invalid RiverSwarm release version.")?;
+    Ok(setup)
 }
