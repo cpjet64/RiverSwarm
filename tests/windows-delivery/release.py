@@ -55,15 +55,31 @@ def verify_signed(tool, path):
     check_publisher(path)
 
 
+def catalog_member(directory, target):
+    if target.name.endswith("-setup.exe"):
+        member = directory / (target.name + ".sha256.bin")
+        member.write_bytes(sha256(target).encode("ascii"))
+    else:
+        member = directory / (target.name + ".bin")
+        shutil.copyfile(target, member)
+    return member
+
+
 def verify_binding(tool, catalog, target, scratch):
     verify_signed(tool, catalog)
     with tempfile.TemporaryDirectory(dir=scratch, prefix="catalog-") as folder:
-        member = Path(folder) / (target.name + ".bin")
-        shutil.copyfile(target, member)
+        directory = Path(folder)
+        member = catalog_member(directory, target)
         command = [tool, "verify", "/q", "/pa", "/hash", "SHA256", "/c", catalog, member]
         run(command)
-        with member.open("ab") as file:
-            file.write(b"modified")
+        modified = directory / target.name
+        shutil.copyfile(target, modified)
+        with modified.open("r+b") as stream:
+            stream.seek(-1, os.SEEK_END)
+            last = stream.read(1)[0]
+            stream.seek(-1, os.SEEK_END)
+            stream.write(bytes([last ^ 1]))
+        catalog_member(directory, modified)
         require(run(command, success=False).returncode != 0,
                 f"Catalog accepted altered bytes of {target.name}")
 

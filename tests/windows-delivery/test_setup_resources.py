@@ -54,6 +54,31 @@ class SetupResources(unittest.TestCase):
         self.image = Path(location.name) / "fixture.exe"
         self.payload = self.image.with_suffix(".zip")
 
+    def test_setup_catalog_uses_exact_lowercase_digest_record(self):
+        from release import catalog_member
+
+        directory = self.image.parent
+        setup = directory / "RiverSwarm-0.1.0-windows-x64-setup.exe"
+        setup.write_bytes(b"abc")
+        member = catalog_member(directory, setup)
+        self.assertEqual(member.name, setup.name + ".sha256.bin")
+        self.assertEqual(member.read_bytes(),
+                         b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        setup.write_bytes(b"abd")
+        self.assertNotEqual(catalog_member(directory, setup).read_bytes(),
+                            b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+    def test_zip_and_manifest_catalog_members_retain_original_bytes(self):
+        from release import catalog_member
+
+        for name in ("RiverSwarm-0.1.0-windows-x64.zip", "riverswarm-package.json"):
+            with self.subTest(member=name):
+                file = self.image.parent / name
+                file.write_bytes(b"raw bytes\r\n\x00")
+                member = catalog_member(self.image.parent, file)
+                self.assertEqual(member.name, name + ".bin")
+                self.assertEqual(member.read_bytes(), file.read_bytes())
+
     def test_copies_exact_binary_resource_without_executing(self):
         from setup_resources import read_setup
 
