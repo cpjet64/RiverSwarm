@@ -44,11 +44,16 @@ foreach ($file in Get-ChildItem -LiteralPath $application -Recurse -File) {
 }
 $lock = [IO.File]::Open((Join-Path $application '.riverswarm-session.lock'), 'OpenOrCreate','ReadWrite','Read')
 try {
-    Invoke-MsiTest '02-busy-upgrade' @('/i', ('"'+$newMsi+'"')) 1603
-    Invoke-MsiTest '03-busy-remove' @('/x', $old.ProductCode) 1603
-    Invoke-MsiTest '04-busy-repair' @('/fvamus', ('"'+$oldMsi+'"')) 1603
+    Invoke-BusyMsiTest '02-busy-upgrade' @('/i', ('"'+$newMsi+'"')) 'GuardNew'
+    Assert-InstalledVersion $old.RIVERSWARM_RELEASE_VERSION $old.ProductCode
+    Assert-Preserved
+    Invoke-BusyMsiTest '03-busy-remove' @('/x', $old.ProductCode) 'GuardMaintenance'
+    Assert-InstalledVersion $old.RIVERSWARM_RELEASE_VERSION $old.ProductCode
+    Assert-Preserved
+    Invoke-BusyMsiTest '04-busy-repair' @('/fomus', $old.ProductCode) 'GuardMaintenance'
 } finally { $lock.Dispose() }
 Assert-InstalledVersion $old.RIVERSWARM_RELEASE_VERSION $old.ProductCode
+Assert-Preserved
 Invoke-MsiTest '05-rollback' @('/i', ('"'+$newMsi+'"'), ('TRANSFORMS="'+$transform+'"')) 1603
 $log = Get-Content -LiteralPath (Join-Path $scratch '05-rollback.log') -Raw
 if ($log -notmatch 'Action start [^\r\n]*RiverSwarmTestAbort' -or $log -notmatch 'RIVERSWARM_LATE_FAILURE_FIXTURE') {
@@ -66,7 +71,7 @@ if ($engine.ProductState($old.ProductCode) -eq 5) { throw 'Previous product rema
 Assert-Preserved
 Invoke-MsiTest '07-downgrade' @('/i', ('"'+$oldMsi+'"')) 1603
 Assert-InstalledVersion $new.RIVERSWARM_RELEASE_VERSION $new.ProductCode
-Invoke-MsiTest '08-repair' @('/fvamus', ('"'+$newMsi+'"'))
+Test-RegisteredRepair $new.ProductCode
 Assert-InstalledVersion $new.RIVERSWARM_RELEASE_VERSION $new.ProductCode
 Invoke-MsiTest '09-uninstall' @('/x', $new.ProductCode)
 if ((Test-Path -LiteralPath $shortcut) -or $engine.ProductState($new.ProductCode) -eq 5) { throw 'Uninstall left the product registered.' }

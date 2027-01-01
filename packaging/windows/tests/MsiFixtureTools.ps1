@@ -56,10 +56,38 @@ function Invoke-MsiTest([string]$Name, [string[]]$Arguments, [int]$Expected = 0)
     Write-Output "$Name returned $Expected"
 }
 
+function Invoke-BusyMsiTest([string]$Name, [string[]]$Arguments, [string]$Guard) {
+    Invoke-MsiTest $Name $Arguments 1603
+    $log = [IO.File]::ReadAllText((Join-Path $scratch "$Name.log"))
+    $action = [regex]::Escape($Guard)
+    $executed = "Executing op: CustomActionSchedule\(Action=$action,"
+    $failed = "CustomAction $action returned actual error code [1-9][0-9]*\b|1:\s*1722\s+2:\s*$action\b"
+    if ($log -notmatch $executed -or $log -notmatch $failed) {
+        throw "Missing evidence that the executing $Guard action refused $Name."
+    }
+}
+
+function Test-RegisteredRepair([string]$ProductCode) {
+    # The cached product's repair must actually restore a missing, package-owned file.
+    $cli = Join-Path $application 'riverswarm.exe'
+    $prior = (Get-FileHash -LiteralPath $cli).Hash
+    $backup = Join-Path $scratch 'pre-repair-riverswarm.exe'
+    [IO.File]::Move($cli, $backup)
+    try {
+        Invoke-MsiTest '08-repair' @('/fomus', $ProductCode)
+        if (!(Test-Path -LiteralPath $cli -PathType Leaf) -or (Get-FileHash -LiteralPath $cli).Hash -ne $prior) {
+            throw 'Registered repair failed to restore the package-owned CLI bytes.'
+        }
+    } finally {
+        if (![IO.File]::Exists($cli)) { [IO.File]::Move($backup, $cli) }
+    }
+}
+
 function Assert-InstalledVersion([string]$Version, [string]$ProductCode) {
+    $state = $engine.ProductState($ProductCode)
     $registered = Get-ItemProperty -LiteralPath $registration
     if ($registered.Version -cne $Version -or $registered.Directory.TrimEnd('\') -ine $application -or
-        $engine.ProductState($ProductCode) -ne 5) { throw "Incorrect registration for $Version" }
+        $state -ne 5) { throw "Incorrect registration for $Version, Windows Installer product state $state." }
     if (Test-Path -LiteralPath "$registration\Maintenance") { throw 'Maintenance marker was left active.' }
     $info = Get-Content -LiteralPath (Join-Path $application 'riverswarm-package.json') -Raw | ConvertFrom-Json
     if ($info.version -cne $Version -or $info.kind -cne 'installed') { throw 'Incorrect installed manifest.' }
