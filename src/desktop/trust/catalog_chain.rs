@@ -194,6 +194,7 @@ fn valid_signer(signer: &WTD_GENERIC_CHAIN_POLICY_SIGNER_INFO) -> bool {
     if info.HashAlgorithm.pszObjId.is_null()
         || unsafe { CStr::from_ptr(info.HashAlgorithm.pszObjId.cast()) }
             != c"2.16.840.1.101.3.4.2.1"
+        || !has_rfc3161_timestamp(&info.UnauthAttrs)
         || signer.dwError != 0
         || signer.cCounterSigner != 1
         || signer.rgpCounterSigner.is_null()
@@ -214,6 +215,21 @@ fn valid_signer(signer: &WTD_GENERIC_CHAIN_POLICY_SIGNER_INFO) -> bool {
         CERT_CHAIN_POLICY_AUTHENTICODE,
         ptr::from_mut(&mut extra).cast(),
     ) && policy_satisfied(tsa, CERT_CHAIN_POLICY_AUTHENTICODE_TS, ptr::null_mut())
+}
+
+fn has_rfc3161_timestamp(attrs: &CRYPT_ATTRIBUTES) -> bool {
+    if attrs.cAttr != 1 {
+        return false;
+    }
+    let Some(attr) = (unsafe { attrs.rgAttr.as_ref() }) else {
+        return false;
+    };
+    // Match the signed message selected by WinTrust, then independently require
+    // its verified countersigner and timestamp chain in valid_signer().
+    attr.cValue == 1
+        && !attr.rgValue.is_null()
+        && !attr.pszObjId.is_null()
+        && unsafe { CStr::from_ptr(attr.pszObjId.cast()) } == c"1.3.6.1.4.1.311.3.3.1"
 }
 
 fn policy_satisfied(
@@ -267,4 +283,33 @@ fn pinned_chain(chain: *const CERT_CHAIN_CONTEXT) -> bool {
                     && unsafe { slice::from_raw_parts(cert.pbCertEncoded, der.len()) } == der
             })
         })
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    #[test]
+    fn timestamp_binding_must_be_a_single_rfc3161_attribute() {
+        let mut value = CRYPT_INTEGER_BLOB::default();
+        let mut attr = CRYPT_ATTRIBUTE {
+            pszObjId: szOID_RFC3161_counterSign.cast_mut(),
+            cValue: 1,
+            rgValue: &mut value,
+        };
+        let attrs = CRYPT_ATTRIBUTES {
+            cAttr: 1,
+            rgAttr: &mut attr,
+        };
+        assert!(has_rfc3161_timestamp(&attrs));
+        let mut legacy = CRYPT_ATTRIBUTE {
+            pszObjId: szOID_RSA_counterSign.cast_mut(),
+            ..attr
+        };
+        assert!(!has_rfc3161_timestamp(&CRYPT_ATTRIBUTES {
+            cAttr: 1,
+            rgAttr: &mut legacy
+        }));
+        assert!(!has_rfc3161_timestamp(&CRYPT_ATTRIBUTES::default()));
+    }
 }
