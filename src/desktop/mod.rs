@@ -191,7 +191,9 @@ pub fn run() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let root = exe.parent().ok_or("Missing application directory.")?;
     let journal = root.join(".riverswarm-update-journal.json");
-    let _session = session::Session::open(root)?;
+    let Some(_session) = session::Session::try_open(root)? else {
+        return Ok(());
+    };
     let mut worker = Worker::new(root);
     if journal.try_exists().map_err(|e| e.to_string())? {
         return worker.recover();

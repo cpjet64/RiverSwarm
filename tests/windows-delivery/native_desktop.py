@@ -182,7 +182,7 @@ def make_job():
         raise
 
 
-def start(executable, profile, desktop, job):
+def start(executable, profile, desktop, job, arguments):
     proc = ProcessInfo()
     startup = StartupInfo()
     startup.size = ct.sizeof(startup)
@@ -196,7 +196,7 @@ def start(executable, profile, desktop, job):
     )})
     for key in ("LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "USERPROFILE"):
         os.makedirs(settings[key], exist_ok=True)
-    command = ct.create_unicode_buffer(subprocess.list2cmdline([str(executable)]))
+    command = ct.create_unicode_buffer(subprocess.list2cmdline([str(executable), *arguments]))
     env = environment(settings)
     flags = 0x08000000 | 0x00000400 | 0x00000004  # NO_WINDOW, UNICODE_ENVIRONMENT, SUSPENDED
     checked(create_process(str(executable), command, None, None, False, flags,
@@ -217,17 +217,19 @@ def start(executable, profile, desktop, job):
 
 
 @contextmanager
-def private_app(executable, profile):
+def private_app(executable, profile, arguments=()):
     name = "RiverSwarmTest-" + uuid4().hex
     with ExitStack() as cleanup:
         desk = checked(create_desktop(name, None, None, 0, 0x01FF, None))
         cleanup.callback(lambda: checked(close_desktop(desk)))
         job = make_job()
         cleanup.callback(lambda: checked(close(job)))
-        proc = start(executable, profile, name, job)
+        proc = start(executable, profile, name, job, arguments)
         cleanup.callback(lambda: checked(close(proc.process)))
         try:
             yield App(desk, job, proc)
         finally:
             checked(terminate_job(job, 1))
+            if wait(proc.process, 5000) != 0:
+                raise RuntimeError("The test desktop process did not terminate")
             until(lambda: processes(job).active == 0, seconds=5)

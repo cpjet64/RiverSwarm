@@ -9,8 +9,8 @@ use std::{
 use super::wide;
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
-        ERROR_SUCCESS, GetLastError, HANDLE,
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION,
+        ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GetLastError, HANDLE,
     },
     Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE},
     System::{
@@ -25,13 +25,35 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(root: &Path) -> Result<Self, String> {
-        let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false)
+    // None means an existing session or maintenance owns this installation.
+    pub fn try_open(root: &Path) -> Result<Option<Self>, String> {
+        let maintenance =
+            || maintenance_path().map(|path| path.is_some_and(|p| same_folder(root, &p)));
+        if maintenance()? {
+            return Ok(None);
+        }
+        let lock = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .open(root.join(".riverswarm-session.lock"))
-            .map_err(|e|format!("Cannot open this RiverSwarm installation. An update may be running, or the folder may be read-only. {e}"))?;
-        if maintenance_path()?.is_some_and(|p| same_folder(root, &p)) {
-            return Err("RiverSwarm setup is maintaining this installation. Try again after setup finishes.".into());
+        {
+            Ok(file) => file,
+            Err(e)
+                if matches!(
+                    e.raw_os_error().map(|code| code as u32),
+                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(format!("Cannot open this RiverSwarm installation. {e}")),
+        };
+        // MSI can publish its maintenance marker while this process opens the lock.
+        if maintenance()? {
+            return Ok(None);
         }
         let text = root.as_os_str().to_string_lossy().to_lowercase();
         let id = text.bytes().fold(0xcbf29ce484222325u64, |h, b| {
@@ -47,10 +69,7 @@ impl Session {
             _lock: lock,
             instance,
         };
-        if existed {
-            return Err("RiverSwarm is already open from this folder.".into());
-        }
-        Ok(session)
+        Ok((!existed).then_some(session))
     }
 }
 impl Drop for Session {
