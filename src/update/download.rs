@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::windows::{
     ffi::OsStringExt,
@@ -9,7 +9,6 @@ use std::os::windows::{
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 use windows_sys::Win32::{
-    Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom},
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
         FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -19,6 +18,12 @@ use windows_sys::Win32::{
 };
 
 use super::release::Asset;
+
+#[path = "download/cache.rs"]
+mod cache;
+#[cfg(test)]
+#[path = "download/tests.rs"]
+mod tests;
 
 fn local_data() -> Result<PathBuf, String> {
     let mut path = null_mut();
@@ -66,65 +71,36 @@ fn hold_ancestors(path: &Path) -> Result<Vec<File>, String> {
 
 pub struct Downloads {
     directory: PathBuf,
-    files: Vec<PathBuf>,
     directory_lock: Option<File>,
-    _parents: Vec<File>,
+    receipt: Option<File>,
+    _cache: cache::Cache,
 }
 
 impl Downloads {
     pub fn create() -> Result<Self, String> {
-        let base = local_data()?;
-        let parents = hold_ancestors(&base)?;
-        let mut random = [0; 16];
-        if unsafe {
-            BCryptGenRandom(
-                null_mut(),
-                random.as_mut_ptr(),
-                16,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        } < 0
-        {
-            return Err("Cannot initialize private update staging.".into());
-        }
-        let directory = base.join(format!(
-            ".riverswarm-download-{:032x}",
-            u128::from_ne_bytes(random)
-        ));
-        fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        let lock = match hold_directory(&directory) {
-            Ok(f) => f,
-            Err(e) => {
-                let _ = fs::remove_dir(&directory);
-                return Err(e);
-            }
-        };
+        Self::at(&local_data()?)
+    }
+
+    fn at(base: &Path) -> Result<Self, String> {
+        let cache = cache::Cache::acquire(base)?;
+        let (directory, lock, receipt) = cache.create_stage()?;
         Ok(Self {
             directory,
-            files: vec![],
             directory_lock: Some(lock),
-            _parents: parents,
+            receipt: Some(receipt),
+            _cache: cache,
         })
     }
 
     pub fn fetch(&mut self, asset: &Asset) -> Result<PathBuf, String> {
-        // Only validated, locally constructed release basenames are accepted.
-        if !asset
-            .name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
-            || !asset.name.starts_with("RiverSwarm-")
-        {
-            return Err("Invalid update filename.".into());
-        }
         let path = self.directory.join(&asset.name);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(0)
-            .open(&path)
-            .map_err(|e| e.to_string())?;
-        self.files.push(path.clone());
+        let mut file = cache::begin(
+            self.receipt
+                .as_mut()
+                .ok_or("Closed update staging receipt.")?,
+            &self.directory,
+            &asset.name,
+        )?;
         if super::transport::download(&asset.url, &mut file, asset.size)? != asset.size {
             return Err("Downloaded release file is incomplete.".into());
         }
@@ -140,11 +116,9 @@ impl Downloads {
 
 impl Drop for Downloads {
     fn drop(&mut self) {
-        for path in &self.files {
-            let _ = fs::remove_file(path);
-        }
+        self.receipt.take();
         self.directory_lock.take();
-        let _ = fs::remove_dir(&self.directory);
+        let _ = cache::reclaim(&self.directory);
     }
 }
 
