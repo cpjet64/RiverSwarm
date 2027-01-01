@@ -1,6 +1,10 @@
 # RiverSwarm
 
-RiverSwarm is an independent Rust VM manager starting on Windows. Its first executable milestone exercises a private Windows x64 virtual CPU. Full operating-system installation, the desktop manager, and the remaining host backends are under development.
+RiverSwarm is an independent Rust VM manager in development. The first Windows x64 preview brings the desktop, installer, portable package, updater and a Windows Hypervisor Platform diagnostic.
+
+**Development preview for disposable test environments only. Do not use it with live VMs, production workloads or valuable VM data.** The diagnostic executes a small guest program on one virtual CPU. Full guest OS installation and lifecycle management are still in development.
+
+See the [Windows preview guide](docs/windows.md) for installation and updates, the [changelog](CHANGELOG.md) for versioned notes, and [GitHub Releases](https://github.com/cpjet64/RiverSwarm/releases) for published packages.
 
 ## Run the Windows probe
 
@@ -16,14 +20,15 @@ The probe creates its own partition with one virtual CPU and a single 4 KiB gues
 
 ```powershell
 cargo fmt --all --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
+cargo clippy --locked --all-targets --features windows-desktop -- -D warnings
+cargo test --locked --all-targets --features windows-desktop
 py -3 -B -m unittest discover -s tests -p "test_*.py"
-cargo build --locked --release
+cargo build --locked --release --bins --features windows-desktop
 cargo test --locked --test commands private_vcpu_runs_arithmetic_and_halts -- --ignored --exact
+cargo test --locked --features windows-desktop --bin riverswarm-update reads_live_anonymous_release_metadata_and_validates_the_github_asset_redirect -- --ignored
 ```
 
-The last command exercises the real Windows hypervisor. Its result is required for Windows x64 execution evidence. Machines without WHP can run the CLI contract tests. No operating-system guest has passed acceptance yet.
+The final two commands exercise the real Windows hypervisor and the anonymous public GitHub update feed. The Windows-only packaging and isolated install tests are described in the [packaging guide](packaging/windows/README.md). Other hosts can run the CLI checks with Cargo's default features. No full guest operating system has passed RiverSwarm acceptance yet.
 
 ## Product scope
 

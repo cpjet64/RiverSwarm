@@ -15,13 +15,13 @@ $policy = Join-Path $root 'ci/signing'
 $pack = Join-Path $root 'packaging/windows'
 & cargo fmt --all --check
 if ($LASTEXITCODE -ne 0) { throw 'Formatting failed.' }
-& cargo clippy --locked --all-targets -- -D warnings
+& cargo clippy --locked --all-targets --features windows-desktop -- -D warnings
 if ($LASTEXITCODE -ne 0) { throw 'Windows clippy failed.' }
-& cargo test --locked --all-targets
+& cargo test --locked --all-targets --features windows-desktop
 if ($LASTEXITCODE -ne 0) { throw 'Windows Rust tests failed.' }
 Invoke-RiverPython -Arguments @('-m','unittest','discover','-s','tests','-p','test_*.py')
 if ($LASTEXITCODE -ne 0) { throw 'Windows CI helper tests failed.' }
-& cargo build --locked --release --bins
+& cargo build --locked --release --bins --features windows-desktop
 if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
 Invoke-ReleaseScript "$pack/stage.ps1" @{
     Version=$version; BinaryDirectory=(Join-Path $env:CARGO_TARGET_DIR 'release'); Destination=$stage

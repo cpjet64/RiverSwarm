@@ -40,34 +40,43 @@ impl Drop for Controls {
     }
 }
 
+fn ui_font(height: i32, weight: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -scale(height),
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            0,
+            0,
+            wide("Segoe UI").as_ptr(),
+        )
+    }
+}
+
 impl Controls {
     pub fn new(window: HWND, instance: HINSTANCE) -> Result<Self, String> {
-        let font = |height, weight| unsafe {
-            CreateFontW(
-                -scale(height),
-                0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                0,
-                0,
-                0,
-                0,
-                wide("Segoe UI").as_ptr(),
-            )
-        };
         let controls = Self {
             window,
-            normal: font(15, 400),
-            heading: font(23, 600),
+            normal: ui_font(15, 400),
+            heading: ui_font(23, 600),
         };
         if controls.normal.is_null() || controls.heading.is_null() {
             return Err(io::Error::last_os_error().to_string());
         }
+        controls.create_children(instance)?;
+        controls.offer(false);
+        Ok(controls)
+    }
+
+    fn create_children(&self, instance: HINSTANCE) -> Result<(), String> {
         let tb = WS_TABSTOP;
         let edit = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL | tb;
         let fields = [
@@ -112,7 +121,7 @@ impl Controls {
                     scale(y),
                     scale(w),
                     scale(h),
-                    window,
+                    self.window,
                     id as isize as HMENU,
                     instance,
                     ptr::null(),
@@ -122,16 +131,15 @@ impl Controls {
                 return Err(io::Error::last_os_error().to_string());
             }
             let chosen = if id == TITLE {
-                controls.heading
+                self.heading
             } else {
-                controls.normal
+                self.normal
             };
             unsafe {
                 SendMessageW(hwnd, WM_SETFONT, chosen as usize, 0);
             }
         }
-        controls.offer(false);
-        Ok(controls)
+        Ok(())
     }
 
     fn item(&self, id: i32) -> HWND {

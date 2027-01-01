@@ -4,9 +4,15 @@ Push to the private GitLab project `cpjet64/riverswarm`, project ID 337. Its dow
 
 ## Setup
 
-1. Disable pull requests in the GitHub mirror's General settings. Verify the repository API reports `has_pull_requests=false`.
-2. Set a masked, protected GitLab CI variable named `RIVERSWARM_GITHUB_TOKEN`, scoped to environment `github-release-mirror`. A single GitHub fine-grained token with contents read/write for RiverSwarm only covers Git pushes and releases. Keep the recovery copy in the operator's encrypted credential store. The job uses its GitLab `CI_JOB_TOKEN` to fetch the canonical Git repository and read this project's tags, releases, release links, and linked package or job artifacts.
-3. Protect the default branch and release tags. Apply protected release tags only to reviewed commits. Set up a recurring GitLab schedule against the protected default branch. Each scheduled run, protected default-branch push, and protected tag push reconciles all visible branches, tags and published release records. An ordinary feature branch is picked up by the next such run. A branch created and deleted between runs may never be visible. Keep it reachable until the mirror shows the expected tip.
+1. Disable pull requests in the GitHub mirror's General settings. Verify the repository API reports `has_pull_requests=false`. Keep merge requests disabled on the private source.
+2. Set `RIVERSWARM_GITHUB_TOKEN` as a protected, masked and hidden GitLab variable. Use the environment scope `github-release-mirror` and turn value expansion off. A fine-grained GitHub token limited to RiverSwarm with Contents read/write covers Git pushes and releases. Keep its recovery copy in the operator's encrypted credential store. GitLab's job token reads the private source, release records and artifacts.
+3. Protect the default branch and limit creation of `v*` tags to Maintainers. Apply a release tag only to the verified release candidate. An hourly schedule runs against protected `main`. Each scheduled run, protected default-branch push, and protected tag push reconciles all visible branches, tags and published release records. An ordinary feature branch is picked up by the next such run. A branch created and deleted between runs may never be visible. Keep it reachable until the mirror shows the expected tip.
+
+## Publish a Windows candidate
+
+Prepare the exact versioned release from a validated `main` commit. The candidate commit updates the Cargo version, lockfile version and dated `CHANGELOG.md` section. Use the subject `Prepare Windows release v<VERSION>`. Push that commit to private GitLab. The protected Windows job builds the release files, signs them and records their digests. Exercise those candidate bytes before creating the release tag.
+
+When publication is approved, create the protected annotated version tag on the accepted candidate commit. Use the annotation `Windows candidate job: <job ID>` to identify the exact verified job. The pipeline retrieves the same signed files, verifies them and uses the corresponding changelog entry for the release notes. The public release includes the MSI, portable ZIP and a detached Windows catalog for each. The v0.1.0 Windows development preview is a GitHub prerelease and is excluded from stable update checks.
 
 ### Git references
 
@@ -14,11 +20,11 @@ The job compares raw branch and tag object IDs, including unmerged feature branc
 
 GitHub is downstream only. For shorter propagation delays or workflows with transient branches, configure an optional native GitLab HTTPS push mirror triggered by source pushes. Use `only_protected_branches=false`, `keep_divergent_refs=true`, and an empty branch filter. The scheduled protected CI job independently reconciles refs and releases with its single repository-scoped credential. A storage-exhaustion failure retains its ignored `.riverswarm-refs-*` scratch directory for diagnosis.
 
-## Publish and verify
+## Verify a mirrored release
 
-Create releases in GitLab. Use each release link's **name** as the exact filename users should download. Use immutable files in this project's generic package registry, project uploads, or job artifacts. An asset must fit GitHub's per-file limit and the runner must have room for its largest release file. External hosts, other projects, expiring query-string URLs, and redirects outside the allowed project file routes fail the job. GitLab's automatically generated source archives are separate from release links. GitHub generates source archives from the mirrored tag.
+The protected Windows job verifies the candidate record, signing catalogs, package contents, published tag and tagged changelog before it uploads software to GitHub. The four software assets must point to the same immutable candidate job in this project. GitHub generates its own source archives from the mirrored tag.
 
-The job skips future-dated releases, checks GitHub's tag against GitLab's commit, streams and hashes each file, and compares the resulting GitHub asset name, size, and SHA-256. It stages a new release as a draft. After verifying the assets it publishes the GitLab title and Markdown notes. A SemVer tag with a prerelease suffix sets the GitHub prerelease flag. Published stable tags follow GitHub's legacy latest-release selection. The script never creates a release on GitLab.
+The mirror skips future-dated releases and compares the GitHub asset name, size and SHA-256 with the verified source. It stages a new release as a draft, then publishes the GitLab title and Markdown notes after all assets pass. SemVer prereleases and the designated first development preview are marked as prereleases on GitHub.
 
 Rerunning resumes a staging draft or updates notes and newly added assets on a published release. An unexpected file, changed digest, unrelated draft, or mismatched tag fails that release. Each release requires both the same raw tag object and the expected peeled commit. Other releases still reconcile and the job reports unresolved failures. Published releases are treated as durable records. Deleting a GitLab release or tag does not authorize deleting a published GitHub release. Verify the first real release by downloading its assets from both hosts and comparing hashes.
 

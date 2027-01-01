@@ -1,4 +1,5 @@
 /target/
+/dist/
 /.ci-cache/
 __pycache__/
 /.riverswarm-refs-*/
