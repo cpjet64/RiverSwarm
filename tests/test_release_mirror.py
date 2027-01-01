@@ -11,7 +11,17 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 
 from release_http import Client, GITHUB, PROJECT, MirrorError, allowed_asset
-from release_mirror import reconcile
+from release_mirror import reconcile as reconcile_all
+
+
+@contextmanager
+def already_verified(client, _src, _sources, _raw):
+    # These tests isolate the GitHub transfer protocol. Release policy has separate tests.
+    yield lambda _name, url: client.asset(url)
+
+
+def reconcile(client, now):
+    return reconcile_all(client, now, gate=already_verified)
 
 
 SHA = "a" * 40

@@ -53,9 +53,9 @@ def remove_readonly(action, path, error):
 
 
 @contextmanager
-def scratch_repository(workspace):
+def scratch_repository(workspace, *, prefix=".riverswarm-refs-"):
     root = Path(workspace).resolve()
-    scratch = Path(tempfile.mkdtemp(prefix=".riverswarm-refs-", dir=root))
+    scratch = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
     retain = False
     try:
         yield scratch
