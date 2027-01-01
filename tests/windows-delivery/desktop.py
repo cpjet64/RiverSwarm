@@ -66,6 +66,35 @@ def exercise(executable, version, profile, observe_seconds=65):
         app.close_normally(hwnd)
 
 
+def manual_check(executable, version, profile, *, tampered):
+    import native_desktop as ui
+
+    config = profile / "localappdata" / "RiverSwarm" / "updates.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"automatic": False, "minutes": 17}), encoding="utf-8")
+    with ui.private_app(executable, profile) as app:
+        hwnd, buttons, _ = check_window(ui, app, version, 17)
+        status = ui.checked(ui.get_child(hwnd, 105))
+        ui.message(buttons["Check now"], 0x00F5)
+        if tampered:
+            ui.until(lambda: "could not be verified" in ui.label(status).casefold())
+            app.assert_no_worker()
+        else:
+            def finished():
+                text = ui.label(status)
+                if "failed" in text.casefold() or "could not" in text.casefold():
+                    raise RuntimeError(f"Manual release check failed: {text}")
+                return text if (text == "No newer stable release is available."
+                                or (text.startswith("RiverSwarm ") and text.endswith(" is available."))) else None
+
+            result = ui.until(finished, seconds=105)
+            require(ui.processes(app.job).total > 1, "Check now did not invoke the packaged update worker")
+            if result.startswith("RiverSwarm "):
+                require(ui.label(ui.checked(ui.get_child(hwnd, 106))).strip(), "Available update lacks release notes")
+                ui.message(buttons["Defer"], 0x00F5)
+        app.close_normally(hwnd)
+
+
 def main():
     if os.name != "nt":
         print("SKIP: packaged desktop acceptance requires Windows")
