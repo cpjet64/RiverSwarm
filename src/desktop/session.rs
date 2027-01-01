@@ -1,22 +1,23 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File},
     io,
-    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
-    path::{Path, PathBuf},
+    os::windows::{fs::MetadataExt, io::FromRawHandle},
+    path::Path,
     ptr,
 };
 
-use super::wide;
+use super::{wide, wide_path};
+use riverswarm::install::Scope;
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_LOCK_VIOLATION,
-        ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, GetLastError, HANDLE,
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+        GENERIC_READ, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
     },
-    Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE},
-    System::{
-        Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegGetValueW},
-        Threading::CreateMutexW,
+    Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        OPEN_ALWAYS, OPEN_EXISTING,
     },
+    System::Threading::CreateMutexW,
 };
 
 pub struct Session {
@@ -24,37 +25,66 @@ pub struct Session {
     instance: HANDLE,
 }
 
+fn open_lock(root: &Path, installed: bool) -> Result<Option<File>, String> {
+    let path = wide_path(&root.join(".riverswarm-session.lock"));
+    // Setup provisions a lock readable by every desktop user. Only the portable edition
+    // creates one at first launch. Multiple readers may coexist, maintenance is exclusive.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            ptr::null(),
+            if installed {
+                OPEN_EXISTING
+            } else {
+                OPEN_ALWAYS
+            },
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => Ok(None),
+            _ if installed && e.kind() == io::ErrorKind::NotFound => Err(
+                "The RiverSwarm installation lock is missing. Run RiverSwarm Setup to repair this installation.".into(),
+            ),
+            _ => Err(format!("Cannot open this RiverSwarm installation. {e}")),
+        };
+    }
+    let lock = unsafe { File::from_raw_handle(handle) };
+    let metadata = lock
+        .metadata()
+        .map_err(|e| format!("Cannot open this RiverSwarm installation. {e}"))?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(
+            "Cannot open this RiverSwarm installation. The session lock must be a regular file."
+                .into(),
+        );
+    }
+    Ok(Some(lock))
+}
+
+fn check_setup(root: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(root.join(".riverswarm-setup").join("intent.json")) {
+        Ok(_) => Err(
+            "RiverSwarm setup was interrupted. Close this message and run RiverSwarm Setup again to recover this installation.".into(),
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Cannot check the RiverSwarm setup recovery state. {e}")),
+    }
+}
+
 impl Session {
     // None means an existing session or maintenance owns this installation.
     pub fn try_open(root: &Path) -> Result<Option<Self>, String> {
-        let maintenance =
-            || maintenance_path().map(|path| path.is_some_and(|p| same_folder(root, &p)));
-        if maintenance()? {
+        let Some(lock) = open_lock(root, Scope::at(root)?.is_some())? else {
             return Ok(None);
-        }
-        let lock = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .open(root.join(".riverswarm-session.lock"))
-        {
-            Ok(file) => file,
-            Err(e)
-                if matches!(
-                    e.raw_os_error().map(|code| code as u32),
-                    Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(e) => return Err(format!("Cannot open this RiverSwarm installation. {e}")),
         };
-        // MSI can publish its maintenance marker while this process opens the lock.
-        if maintenance()? {
-            return Ok(None);
-        }
+        // Holding the read handle guarantees that setup cannot begin while we check its intent.
+        check_setup(root)?;
         let text = root.as_os_str().to_string_lossy().to_lowercase();
         let id = text.bytes().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
@@ -72,6 +102,7 @@ impl Session {
         Ok((!existed).then_some(session))
     }
 }
+
 impl Drop for Session {
     fn drop(&mut self) {
         unsafe {
@@ -80,44 +111,6 @@ impl Drop for Session {
     }
 }
 
-fn same_folder(root: &Path, other: &Path) -> bool {
-    match (root.canonicalize(), other.canonicalize()) {
-        (Ok(a), Ok(b)) => a
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&b.to_string_lossy()),
-        _ => root
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&other.to_string_lossy()),
-    }
-}
-
-fn maintenance_path() -> Result<Option<PathBuf>, String> {
-    let key = wide("Software\\RiverSwarm\\Installer\\Maintenance");
-    let value = wide("Directory");
-    let mut buf = vec![0u16; 32768];
-    let mut size = (buf.len() * 2) as u32;
-    let code = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            key.as_ptr(),
-            value.as_ptr(),
-            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
-            ptr::null_mut(),
-            buf.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    match code {
-        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
-        ERROR_SUCCESS => {
-            buf.truncate((size as usize / 2).min(buf.len()));
-            if buf.last() == Some(&0) {
-                buf.pop();
-            }
-            Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&buf))))
-        }
-        _ => Err(format!(
-            "Cannot check whether the installer is active (Windows error {code})."
-        )),
-    }
-}
+#[cfg(test)]
+#[path = "../../tests/desktop_windows/session_lock.rs"]
+mod tests;
