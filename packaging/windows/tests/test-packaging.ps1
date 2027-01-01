@@ -46,7 +46,12 @@ try {
     Assert-Rejected { Assert-ReleaseVersion '1.0.0-01' } 'Noncanonical'
     $bin = [IO.Directory]::CreateDirectory((Join-Path $work 'bin')).FullName
     $stub = Join-Path $bin 'riverswarm-setup.exe'
-    & rustc --target x86_64-pc-windows-msvc -C debuginfo=0 -o $stub (Join-Path $PSScriptRoot 'setup_fixture.rs')
+    $source = Join-Path $PSScriptRoot 'setup_fixture.rs'
+    $dynamic = Join-Path $work 'requires-redist.exe'
+    & rustc --target x86_64-pc-windows-msvc -C target-feature=-crt-static -C debuginfo=0 -o $dynamic $source
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the dynamic runtime fixture.' }
+    Assert-Rejected { Assert-X64Executable $dynamic } 'Unexpected Visual C\+\+ redistributable dependency'
+    & rustc --target x86_64-pc-windows-msvc -C target-feature=+crt-static -C debuginfo=0 -o $stub $source
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile packaging fixture.' }
     foreach ($name in $payloadPaths) { [IO.File]::Copy($stub,(Join-Path $bin ([IO.Path]::GetFileName($name)))) }
     $stage = Join-Path $work 'stage'

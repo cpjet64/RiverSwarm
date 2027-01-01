@@ -16,7 +16,7 @@ Both installed copies can coexist and receive updates independently. Keep portab
 
 To run the diagnostic, use `riverswarm.exe probe` from the package directory on a Windows x64 host with Windows Hypervisor Platform enabled. Setup does not enable Windows features, install a driver or restart the computer.
 
-The desktop title bar shows the application name followed by its version. The CLI reports the same version with `riverswarm.exe --version`.
+The desktop title bar shows the application name followed by its version. The CLI reports the same version with `riverswarm.exe --version`. The setup EXE and both editions include their runtime and require no separate Visual C++ Redistributable installation.
 
 ## Verify a download
 

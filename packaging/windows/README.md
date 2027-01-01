@@ -4,7 +4,9 @@ Choose `RiverSwarm-<version>-windows-x64-setup.exe` for an installation. Setup s
 
 ## Release build
 
-Run the protected Windows candidate job on the reviewed commit. The build uses native Rust MSVC, 64-bit PowerShell, Python 3, Windows SDK signing tools and the protected signer.
+Run the protected Windows candidate job on the reviewed commit. The build uses native Rust MSVC, the Visual Studio x64 C++ Build Tools with `vswhere` and `dumpbin`, 64-bit PowerShell, Python 3, Windows SDK signing tools and the protected signer.
+
+Build from the repository root so Cargo loads the x64 Windows MSVC configuration. Setup, the desktop, the CLI and the updater link the C runtime statically. Staging and final package verification inspect the executable imports and reject dependencies on a separately installed Visual C++ Redistributable.
 
 1. Build the four release binaries with `cargo build --locked --release --bins --features windows-desktop`. Run `stage.ps1 -Version <version> -BinaryDirectory <release-dir> -Destination <new-stage>`.
 2. Sign the CLI, desktop and updater. Copy the identical signed bytes into both payload trees. Each flavor contains `riverswarm.exe`, `riverswarm-desktop.exe`, `updater/riverswarm-update.exe`, `riverswarm-package.json` and `riverswarm-package.cat`.

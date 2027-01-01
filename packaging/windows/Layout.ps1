@@ -45,6 +45,30 @@ function Assert-FileSet([string[]]$Actual, [string[]]$Expected) {
     }
 }
 
+function Get-MsvcDependencyTool {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (!(Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Install the Visual Studio Build Tools and vswhere.' }
+    $paths = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
+    if ($LASTEXITCODE -ne 0 -or !$paths.Count) { throw 'Could not locate the x64 MSVC dependency inspector.' }
+    $tools = @($paths | ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction Stop } |
+        Sort-Object -Property { [version]$_.Directory.Parent.Parent.Parent.Name } -Descending)
+    return $tools[0].FullName
+}
+
+function Assert-StandaloneRuntime([string]$Path) {
+    # Check the linked PE, including delay-load dependencies. Cargo environment
+    # overrides can supersede target-specific rustflags at build time.
+    $tool = Get-MsvcDependencyTool
+    $output = @(& $tool /nologo /dependents $Path)
+    if ($LASTEXITCODE -ne 0) { throw "Could not inspect Windows imports for $Path." }
+    $imports = @($output | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[a-z0-9_.-]+\.dll$' })
+    if ('kernel32.dll' -notin $imports) { throw "Missing Windows dependency report for $Path." }
+    $runtime = @($imports | Where-Object { $_ -match '^(vcruntime|msvcp|msvcr|concrt|vcomp|vccorlib)[0-9]' })
+    if ($runtime.Count) {
+        throw "Unexpected Visual C++ redistributable dependency in $Path ($($runtime -join ', ')). Build with +crt-static."
+    }
+}
+
 function Assert-X64Executable([string]$Path) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
     try {
@@ -55,6 +79,7 @@ function Assert-X64Executable([string]$Path) {
             throw "Expected AMD64 Windows executable: $Path"
         }
     } finally { $reader.Dispose() }
+    Assert-StandaloneRuntime $Path
 }
 
 function Assert-PayloadManifest([string]$Directory, [string]$Version, [string]$Kind, [string]$SourceCommit) {
