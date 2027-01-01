@@ -91,6 +91,10 @@ function Assert-RiverPublisher([string]$Path) {
     if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
         !$signature.TimeStamperCertificate -or !$signature.SignerCertificate -or
         (Get-CertificateDigest $signature.SignerCertificate) -ne $policy.publisherSha256) {
+        if ([IO.Path]::GetExtension($Path) -ieq '.cat') {
+            try { & (Join-Path $PSScriptRoot 'catalog-evidence.ps1') -Path $Path -Signature $signature }
+            catch { Write-Host 'Additional rejected catalog diagnostics unavailable.' }
+        }
         throw "A valid embedded, timestamped Curt P. Software signature is required: $Path"
     }
 

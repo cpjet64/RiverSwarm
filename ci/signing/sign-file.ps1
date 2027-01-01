@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Path)
+param([Parameter(Mandatory)][string]$Path, [switch]$CaptureRejectedCatalog)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
@@ -79,6 +79,14 @@ function Invoke-Signer($File, [string]$Destination, [string]$Digest, [uri]$Endpo
 
 $endpoint = Get-ProtectedSigningEndpoint
 $file = Get-RiverFile $Path
+if ($CaptureRejectedCatalog) {
+    # Get-ProtectedSigningEndpoint has already bound this project and runner.
+    $probe = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../.ci-cache/catalog-diagnostic/release.cat'))
+    if ($env:CI_JOB_NAME -cne 'windows-catalog-diagnostic' -or $env:CI_PIPELINE_SOURCE -cne 'push' -or
+        $env:CI_COMMIT_BRANCH -cne 'main' -or $env:CI_COMMIT_REF_NAME -cne 'main' -or $file.FullName -ne $probe) {
+        throw 'Rejected catalog capture requires the fixed fixture in the protected diagnostic job.'
+    }
+}
 if ($file.Extension -notin '.exe','.dll','.msi','.cat' -or $file.Length -le 0 -or $file.Length -gt 1GB) {
     throw 'The CurtPME signer expects an EXE, DLL, MSI, or CAT up to 1 GiB.'
 }
@@ -95,7 +103,13 @@ try {
     try {
         $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $audit = Invoke-Signer $file $temporary $digest $endpoint
-        Assert-RiverPublisher $temporary
+        try { Assert-RiverPublisher $temporary }
+        catch {
+            if ($CaptureRejectedCatalog) {
+                & (Join-Path $PSScriptRoot '../diagnostics/save-rejected-catalog.ps1') -ReturnedPath $temporary -Receipt $audit -InputSha256 $digest
+            }
+            throw
+        }
     } finally { $lock.Dispose() }
     [IO.File]::Replace($temporary, $file.FullName, [Management.Automation.Language.NullString]::Value)
     Write-Host "Signed $($file.Name); SHA256 $((Get-FileHash -LiteralPath $file.FullName).Hash); receipt $audit"
