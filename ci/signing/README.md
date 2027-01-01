@@ -1,0 +1,14 @@
+# Windows release signing
+
+Protected release jobs use the CurtPME Authenticode service. Run these scripts with native 64-bit Windows PowerShell and the Windows SDK signing tools. The protected Windows runner already trusts the private issuing chain. The signing client takes its credential from the inherited protected environment, requires HTTPS and rejects redirects. The private signing key stays with the service.
+
+1. Run `sign-file.ps1 -Path <file>` on `riverswarm.exe`, `riverswarm-desktop.exe`, `updater/riverswarm-update.exe` and the ReleaseGuard installer executable. Retain each signer receipt and signed file digest with the protected release job.
+2. Generate each flavor's `riverswarm-package.json` from the final file bytes. Run `sign-catalog.ps1 -Path <manifest> -Catalog <stage>/riverswarm-package.cat`. The signed catalog authenticates the inventory and the full hash of every payload file.
+3. Build the MSI and ZIP, then run `sign-file.ps1 -Path <msi>`. Generate separate catalogs for the completed MSI and ZIP with `sign-catalog.ps1 -Path <asset> -Catalog <asset>.cat`. Each catalog binds the byte-for-byte download, including the MSI's embedded signature.
+4. Before upload or mirroring, use `verify-file.ps1 -Path <asset>.cat -Member <asset>` on each final container and `verify-file.ps1 -Path <msi>` on the MSI. Independently verify the embedded payload EXEs and each flavor's catalog, manifest inventory and file hashes from the extracted packages. The detached catalog works with an immutable copy of the named member throughout verification and publication.
+
+A catalog is a Windows v2 SHA-256 catalog. Its sole file entry has the exact original basename followed by `.bin` and covers unchanged raw bytes. The generator checks the resulting catalog digest against the complete input's SHA-256 and refuses to publish a different digest. The additional Windows catalog index records are metadata.
+
+The automated mirror requires Windows Authenticode trust, a valid timestamp and the exact leaf, intermediate and root certificate fingerprints in `trust.json`. The publisher is **Curt P. Software**. The native client can verify the catalog's signature with its embedded public certificates and verify raw artifact or manifest hashes without adding a machine trust root. On a machine that does not trust the private root, Windows may still show an unknown-publisher warning or enforce its configured application-control policy. Certificate rollover requires a reviewed trust change and a migration release authenticated by an already trusted identity.
+
+The native verifier embeds the public DER certificates from `certs/`. The release tools use the corresponding certificate pins in `trust.json`. Public certificates and fingerprints are published on [CurtPME's software signing page](https://curtpme.com/software-signing/).
