@@ -1,4 +1,4 @@
-"""Verify a RiverSwarm Windows release using the actual MSI, ZIP and both signed catalogs."""
+"""Verify a RiverSwarm Windows release using the actual setup EXE, ZIP and both signed catalogs."""
 
 import argparse
 import hashlib
@@ -75,12 +75,8 @@ def extract_zip(archive, output):
         require(sum(row.file_size for row in package.infolist()) <= 1024**3, "ZIP exceeds 1 GiB")
         for row in package.infolist():
             name = row.filename.removesuffix("/") if row.is_dir() else row.filename
-            require(all(re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9_.+-]*", part)
-                        and not part.endswith(".")
-                        and not re.fullmatch(r"(?:CON|NUL|AUX|PRN|COM[0-9]|LPT[0-9])(?:\..*)?",
-                                             part, re.IGNORECASE)
-                        for part in name.split("/")),
-                    f"Invalid ZIP member {name!r}")
+            require(name == "updater" if row.is_dir() else name in PAYLOAD,
+                    f"Unexpected ZIP member {name!r}")
             require(name.casefold() not in seen and ((row.external_attr >> 16) & 0o170000) != 0o120000,
                     f"Duplicate ZIP member or symlink: {name!r}")
             seen.add(name.casefold())
@@ -109,56 +105,34 @@ def inspect_flavor(root, kind, version, signtool, scratch):
         verify_signed(signtool, native)
     result = run([files[CLI], "--version"]).stdout.decode().strip()
     require(result == "RiverSwarm " + version, f"Wrong packaged CLI version {result!r}")
-    return actual
-
-
-def inspect_msi(msi, expected, guard=None):
-    from native_msi import inspect_database
-
-    details = inspect_database(msi, guard)
-    props = details["properties"]
-    require(details["platform"].split(";")[0].lower() == "x64", "Expected x64 MSI metadata")
-    require(props["ProductName"] == "RiverSwarm" and props["Manufacturer"] == "RiverSwarm",
-            "Unexpected Windows Installer product")
-    require(props["UpgradeCode"].upper() == "{A4316532-59F4-4740-90EA-B1EE4DB5C493}",
-            "MSI UpgradeCode changed")
-    require(props["RIVERSWARM_RELEASE_VERSION"] == expected, "MSI lacks the exact release SemVer")
-    desktop = [entry for entry in details["files"] if entry["FileName"].split("|")[-1] == DESKTOP]
-    require(len(desktop) == 1, "MSI did not declare exactly one desktop executable")
-    match = desktop[0]
-    require(any(DESKTOP in row["Target"].lower() or f"[#{match['File']}]" in row["Target"]
-                or row["Component_"] == match["Component_"] for row in details["shortcuts"]),
-            "MSI lacks an entry point for the desktop application")
-
-
-def extract_msi(msi, image):
-    image.mkdir()
-    # Administrative installation expands the package into TARGETDIR without registering the product.
-    msiexec = Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"
-    run([msiexec, "/a", msi, "/qn", "/norestart", f"TARGETDIR={image}"], timeout=150)
-    executables = list(image.rglob(DESKTOP))
-    require(len(executables) == 1, "MSI administrative image lacks a unique desktop executable")
-    return executables[0].parent
+    require(info.get("project_id") == 337 and re.fullmatch(r"[0-9a-f]{40}", info.get("source_commit", "")),
+            f"{kind} lacks its authenticated build identity")
+    return actual, info["source_commit"]
 
 
 def verify(artifacts, version, scratch):
     from desktop import exercise, manual_check
+    from setup_dialog import check_cancel
+    from setup_resources import read_setup
 
     signtool = sdk_tool()
     base = f"RiverSwarm-{version}-windows-x64"
-    msi, archive = (artifacts / (base + suffix) for suffix in (".msi", ".zip"))
-    for artifact in (msi, archive):
+    setup, archive = (artifacts / (base + suffix) for suffix in ("-setup.exe", ".zip"))
+    for artifact in (setup, archive):
         verify_binding(signtool, artifact.with_name(artifact.name + ".cat"), artifact, scratch)
-    verify_signed(signtool, msi)
-    guard = scratch / "ReleaseGuard.exe"
-    inspect_msi(msi, version, guard)
-    verify_signed(signtool, guard)
-    installed = extract_msi(msi, scratch / "image")
-    portable = scratch / "portable"
+    verify_signed(signtool, setup)
+    embedded = scratch / "installed-payload.zip"
+    read_setup(setup, embedded)
+    installed, portable = scratch / "installed", scratch / "portable"
+    extract_zip(embedded, installed)
     extract_zip(archive, portable)
-    portable_inventory = inspect_flavor(portable, "portable", version, signtool, scratch)
-    installed_inventory = inspect_flavor(installed, "installed", version, signtool, scratch)
-    require(portable_inventory == installed_inventory, "MSI and ZIP install different application bytes")
+    common, source = inspect_flavor(portable, "portable", version, signtool, scratch)
+    app_files, installed_source = inspect_flavor(installed, "installed", version, signtool, scratch)
+    require(source == installed_source and common == app_files,
+            "Setup and portable ZIP disagree on source commit or application bytes")
+    installed_files = {name: {"size": file.stat().st_size, "sha256": sha256(file)}
+                       for name, file in package_files(installed).items()}
+    check_cancel(setup, version, scratch)
     for root, kind in [(installed, "installed"), (portable, "portable")]:
         exercise(root / DESKTOP, version, scratch / ("profile-" + kind))
     # A real manual request is allowed when the user has disabled automatic checks.
@@ -167,8 +141,8 @@ def verify(artifacts, version, scratch):
     with (portable / CLI).open("ab") as file:
         file.write(b"test mutation")
     manual_check(portable / DESKTOP, version, scratch / "manual-tampered", tampered=True)
-    print(json.dumps({"version": version, "msi_sha256": sha256(msi), "zip_sha256": sha256(archive),
-                      "verified_payload_files": len(portable_inventory)}, indent=2))
+    return {"version": version, "source_commit": source, "setup_sha256": sha256(setup),
+            "setup_size": setup.stat().st_size, "zip_sha256": sha256(archive), "installed": installed_files}
 
 
 def main():
@@ -178,13 +152,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--receipt", type=Path, help="Write verified identities to a new JSON file")
     args = parser.parse_args()
     require(bool(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", args.version)),
             "Expected a SemVer release version")
     cache = HERE.parents[1] / "target"
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache, prefix="windows-release-") as folder:
-        verify(args.artifacts.resolve(strict=True), args.version, Path(folder))
+        result = verify(args.artifacts.resolve(strict=True), args.version, Path(folder))
+    data = json.dumps(result, indent=2, sort_keys=True)
+    if args.receipt:
+        with args.receipt.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(data + "\n")
+    print(data)
 
 
 if __name__ == "__main__":
