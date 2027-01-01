@@ -16,7 +16,9 @@ use windows_sys::Win32::{
 
 use super::{
     app::{Outcome, Updater},
-    trust::{self, VerifiedUpdater},
+    diagnostic::Diagnostic,
+    handoff::{self, StagedHelper},
+    trust::{self, VerifiedPackage},
     wide,
 };
 
@@ -116,7 +118,9 @@ struct Job {
     captures: Option<(Capture, Capture)>,
     ready: Option<Ready>,
     deadline: Instant,
-    _verified: VerifiedUpdater,
+    _verified: VerifiedPackage,
+    _staged: Option<StagedHelper>,
+    diagnostic: Option<Diagnostic>,
 }
 
 impl Drop for Job {
@@ -155,7 +159,13 @@ impl Worker {
             trust::verify(&self.root)
         }
         .map_err(|e| format!("The package updater could not be verified. {e}"))?;
-        let mut cmd = Command::new(verified.entry());
+        let check = action == "Check";
+        let staged = if check {
+            None
+        } else {
+            Some(handoff::stage(verified.entry())?)
+        };
+        let mut cmd = Command::new(staged.as_ref().map_or(verified.entry(), StagedHelper::path));
         cmd.creation_flags(NO_WINDOW)
             .current_dir(&self.root)
             .stdin(Stdio::null())
@@ -168,17 +178,19 @@ impl Worker {
         if let Some(target) = version {
             cmd.args(["-ExpectedVersion", target]);
         }
-        let check = action == "Check";
         let ready = if check { None } else { Some(Ready::new()?) };
-        if let Some(event) = &ready {
+        let diagnostic = if let Some(event) = &ready {
+            let diagnostic = Diagnostic::new(&event.name)?;
             cmd.arg("-WaitPid")
                 .arg(std::process::id().to_string())
                 .arg("-ReadyEvent")
                 .arg(&event.name);
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+            cmd.stdout(Stdio::null()).stderr(diagnostic.writer()?);
+            Some(diagnostic)
         } else {
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        }
+            None
+        };
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Could not start the updater: {e}"))?;
@@ -203,6 +215,8 @@ impl Worker {
                     _ => READY_TIMEOUT,
                 },
             _verified: verified,
+            _staged: staged,
+            diagnostic,
         });
         Ok(())
     }
@@ -252,8 +266,13 @@ impl Updater for Worker {
         let mut job = self.job.take()?;
         let code = status.code().unwrap_or(-1);
         let Some((out, err)) = job.captures.take() else {
+            let detail = job
+                .diagnostic
+                .as_ref()
+                .map(Diagnostic::detail)
+                .unwrap_or_default();
             return Some(Err(format!(
-                "The updater exited before accepting the handoff (code {code})."
+                "The updater exited before accepting the handoff (code {code}). {detail}"
             )));
         };
         let stdout = collect(out);

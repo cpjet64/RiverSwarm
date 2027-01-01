@@ -12,9 +12,12 @@ use windows_sys::Win32::{
 mod app;
 mod cadence;
 mod controls;
+mod diagnostic;
+#[path = "../update/handoff/stage.rs"]
+mod handoff;
 mod session;
 mod settings;
-mod trust;
+use riverswarm::update_trust as trust;
 mod worker;
 
 use app::App;
