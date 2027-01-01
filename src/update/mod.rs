@@ -8,7 +8,7 @@ mod transport;
 
 use arguments::{Action, Parent, Request};
 use release::Release;
-use riverswarm::update_trust::{verify_asset, verify_package};
+use riverswarm::update_trust::verify_package;
 use std::{
     ffi::OsString,
     os::windows::process::CommandExt,
@@ -88,7 +88,7 @@ fn enter_verified_stage(entry: &Path) -> Result<(), String> {
         .parent()
         .ok_or("Missing updater stage directory.")?;
     // Windows retains an open directory handle for a process's working directory.
-    // Leave the live package before its MSI or portable files can be replaced.
+    // Release that handle before setup or the portable worker replaces files.
     std::env::set_current_dir(stage).map_err(|e| e.to_string())
 }
 
@@ -96,38 +96,21 @@ fn apply_update(root: &Path, current: &str, expected: &str, parent: &Parent) -> 
     let desktop = handoff::authorize(root, parent.pid, &parent.event)?;
     let current_guard = verify_package(root, Some(current))?;
     enter_verified_stage(current_guard.entry())?;
-    let installed = apply::inspect(root)?;
-    if installed.version != current {
-        return Err("The running copy has changed version.".into());
-    }
+    let target = apply::Target::identify(root, &current_guard.manifest().kind, current)?;
     let release = query(current)?.ok_or("The approved release is unavailable.")?;
     if release.version != expected {
         return Err("The release changed. Check again before updating.".into());
     }
-    let pair = match installed.kind {
-        apply::Kind::Installed => release.installed,
-        apply::Kind::Portable => release.portable,
+    let pair = match target {
+        apply::Target::Installed(_) => release.installed,
+        apply::Target::Portable => release.portable,
     };
-    drop(installed);
     let mut downloads = download::Downloads::create()?;
-    let catalog = downloads.fetch(&pair.catalog)?;
-    let asset = downloads.fetch(&pair.package)?;
-    let verified = verify_asset(&asset, &catalog, &pair.package.name)?;
-    let locked_digest = format!(
-        "sha256:{}",
-        verified
-            .sha256()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
-    if pair.package.digest.as_deref() != Some(&locked_digest) {
-        return Err("The verified package differs from the approved GitHub asset.".into());
-    }
+    let asset = downloads.verify(&pair)?;
     drop(current_guard);
     desktop.signal_and_wait()?;
-    let result = apply::install(root, &asset, current, expected);
-    drop(verified);
+    let result = apply::install(root, target, &asset, current, expected);
+    drop(asset);
     after_exit(root, result)
 }
 
@@ -135,10 +118,13 @@ fn recover(root: &Path, parent: &Parent) -> Result<(), String> {
     let desktop = handoff::authorize(root, parent.pid, &parent.event)?;
     let staged = root.join(".riverswarm-transaction/new");
     let guard = verify_package(&staged, None)?;
+    let intended = guard.manifest();
+    let version = intended.version.clone();
+    apply::Target::identify(root, &intended.kind, &version)?.require_portable()?;
     enter_verified_stage(guard.entry())?;
     drop(guard);
     desktop.signal_and_wait()?;
-    after_exit(root, apply::recover(root))
+    after_exit(root, apply::recover(root, &version))
 }
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {

@@ -17,7 +17,8 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
 };
 
-use super::release::Asset;
+use super::release::{Asset, Pair};
+use riverswarm::update_trust::{VerifiedAsset, verify_asset};
 
 #[path = "download/cache.rs"]
 mod cache;
@@ -76,6 +77,20 @@ pub struct Downloads {
     _cache: cache::Cache,
 }
 
+/// The installer and archive reader only receive paths while both the downloaded
+/// bytes and the catalog authentically binding their release name remain locked.
+pub(super) struct VerifiedDownload<'a> {
+    path: PathBuf,
+    _signature: VerifiedAsset,
+    _downloads: &'a Downloads,
+}
+
+impl VerifiedDownload<'_> {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 impl Downloads {
     pub fn create() -> Result<Self, String> {
         Self::at(&local_data()?)
@@ -92,7 +107,29 @@ impl Downloads {
         })
     }
 
-    pub fn fetch(&mut self, asset: &Asset) -> Result<PathBuf, String> {
+    pub(super) fn verify(&mut self, pair: &Pair) -> Result<VerifiedDownload<'_>, String> {
+        let catalog = self.fetch(&pair.catalog)?;
+        let path = self.fetch(&pair.package)?;
+        let signature = verify_asset(&path, &catalog, &pair.package.name)?;
+        let locked_digest = format!(
+            "sha256:{}",
+            signature
+                .sha256()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        if pair.package.digest.as_deref() != Some(&locked_digest) {
+            return Err("The verified package differs from the approved GitHub asset.".into());
+        }
+        Ok(VerifiedDownload {
+            path,
+            _signature: signature,
+            _downloads: self,
+        })
+    }
+
+    fn fetch(&mut self, asset: &Asset) -> Result<PathBuf, String> {
         let path = self.directory.join(&asset.name);
         let mut file = cache::begin(
             self.receipt

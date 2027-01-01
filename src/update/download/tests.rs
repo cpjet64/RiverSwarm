@@ -6,7 +6,7 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-const NAME: &str = "RiverSwarm-0.2.0-windows-x64.msi";
+const NAME: &str = "RiverSwarm-0.2.0-windows-x64-setup.exe";
 
 struct TestRoot(PathBuf);
 impl TestRoot {

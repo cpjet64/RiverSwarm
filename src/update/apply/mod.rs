@@ -1,7 +1,7 @@
 //! Windows x64 installation and portable-update transactions.
 mod archive;
 mod fsops;
-mod msi;
+mod setup;
 mod transaction;
 
 #[cfg(test)]
@@ -9,7 +9,8 @@ mod tests;
 
 use std::{cmp::Ordering, fs, path::Path};
 
-use super::{compare_versions, file_sha256};
+use super::{compare_versions, download::VerifiedDownload, file_sha256};
+use riverswarm::install::Scope;
 use riverswarm::update_trust::verify_package;
 
 pub(super) const FILES: [&str; 5] = [
@@ -55,10 +56,39 @@ fn read_verified(root: &Path, expected_version: Option<&str>) -> Result<Package,
     })
 }
 
-pub fn inspect(root: &Path) -> Result<Package, String> {
-    let package = read_verified(root, None)?;
-    msi::check_registration(root, package.kind == Kind::Installed, &package.version)?;
-    Ok(package)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Portable,
+    Installed(Scope),
+}
+
+impl Target {
+    pub(super) fn identify(root: &Path, kind: &str, version: &str) -> Result<Self, String> {
+        Self::from_registration(kind, Scope::registered(root, version)?)
+    }
+
+    fn from_registration(kind: &str, registered: Option<Scope>) -> Result<Self, String> {
+        match (kind, registered) {
+            ("portable", None) => Ok(Self::Portable),
+            ("installed", Some(scope)) => Ok(Self::Installed(scope)),
+            _ => Err("The signed package edition and registered installation do not agree.".into()),
+        }
+    }
+
+    pub(super) fn require_portable(self) -> Result<(), String> {
+        if self != Self::Portable {
+            return Err("Only an unregistered portable copy can recover portable files.".into());
+        }
+        Ok(())
+    }
+
+    fn verify(self, root: &Path, version: &str) -> Result<(), String> {
+        let guard = verify_package(root, Some(version))?;
+        if Self::identify(root, &guard.manifest().kind, version)? != self {
+            return Err("The installation scope changed. Check for the update again.".into());
+        }
+        Ok(())
+    }
 }
 
 fn check_transition(before: &Package, after: &Package) -> Result<(), String> {
@@ -71,40 +101,35 @@ fn check_transition(before: &Package, after: &Package) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(
+pub(super) fn install(
     root: &Path,
-    asset: &Path,
+    target: Target,
+    asset: &VerifiedDownload<'_>,
     expected_current: &str,
     expected_new: &str,
 ) -> Result<(), String> {
+    if compare_versions(expected_new, expected_current)? != Ordering::Greater {
+        return Err("The approved release must advance the installed version.".into());
+    }
+    if let Target::Installed(scope) = target {
+        // Setup reacquires the installer's maintenance lock and performs its own
+        // registration check in the correct user or elevated system context.
+        target.verify(root, expected_current)?;
+        setup::launch(asset, scope, expected_current, expected_new)?;
+        return target.verify(root, expected_new);
+    }
     let _root = fsops::lock_directory(root)?;
-    let gate = fsops::package_lock(root)?;
+    Target::identify(root, "portable", expected_current)?.require_portable()?;
+    let _gate = fsops::package_lock(root)?;
+    let _directory = fsops::lock_directory(&root.join("updater"))?;
     if fsops::exists(&root.join(WORK))? || fsops::exists(&root.join(JOURNAL))? {
-        msi::check_registration(root, false, "")?;
         transaction::recover(root, read_verified)?;
     }
-    let current = inspect(root)?;
-    if current.version != expected_current
-        || compare_versions(expected_new, expected_current)? != Ordering::Greater
-    {
-        return Err("Installed or accepted version changed. Recheck the release.".into());
+    let current = read_verified(root, Some(expected_current))?;
+    if current.kind != Kind::Portable {
+        return Err("Expected a signed portable installation.".into());
     }
-    let _directory = fsops::lock_directory(&root.join("updater"))?;
-    if current.kind == Kind::Installed {
-        // Windows Installer establishes its own maintenance guard and exclusive host check.
-        drop(_directory);
-        drop(gate);
-        drop(_root);
-        msi::install(asset, expected_new)?;
-        let new = inspect(root)?;
-        if new.version != expected_new || new.kind != Kind::Installed {
-            return Err(
-                "Windows Installer completed but the signed installed release differs.".into(),
-            );
-        }
-        return Ok(());
-    }
-    stage_portable(root, asset, &current, expected_new)
+    stage_portable(root, asset.path(), &current, expected_new)
 }
 
 fn stage_portable(
@@ -148,10 +173,10 @@ fn stage_portable(
     transaction::apply_staged(root, old, &incoming, read_verified)
 }
 
-pub fn recover(root: &Path) -> Result<(), String> {
+pub(super) fn recover(root: &Path, staged_version: &str) -> Result<(), String> {
     let _root = fsops::lock_directory(root)?;
+    Target::identify(root, "portable", staged_version)?.require_portable()?;
     let _gate = fsops::package_lock(root)?;
     let _updater = fsops::lock_directory(&root.join("updater"))?;
-    msi::check_registration(root, false, "")?;
     transaction::recover(root, read_verified)
 }

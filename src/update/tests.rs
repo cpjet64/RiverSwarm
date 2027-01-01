@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 use std::{cmp::Ordering, ffi::OsString};
 
 fn metadata(v: &str) -> Value {
-    let names = ["msi", "msi.cat", "zip", "zip.cat"];
+    let names = ["-setup.exe", "-setup.exe.cat", ".zip", ".zip.cat"];
     let assets:Vec<_>=names.iter().map(|suffix|{
-        let name=format!("RiverSwarm-{v}-windows-x64.{suffix}");
+        let name=format!("RiverSwarm-{v}-windows-x64{suffix}");
         json!({"name":name,"size":100,"state":"uploaded","digest":format!("sha256:{}","b".repeat(64)),
             "browser_download_url":format!("https://github.com/cpjet64/RiverSwarm/releases/download/v{v}/{name}")})
     }).collect();
@@ -42,11 +42,11 @@ fn release_preserves_changelog_and_selects_matching_flavor() {
     assert_eq!(found.notes, "Changes\n\n• USB storage");
     assert_eq!(
         found.installed.package.name,
-        "RiverSwarm-1.10.0-windows-x64.msi"
+        "RiverSwarm-1.10.0-windows-x64-setup.exe"
     );
     assert_eq!(
         found.installed.catalog.name,
-        "RiverSwarm-1.10.0-windows-x64.msi.cat"
+        "RiverSwarm-1.10.0-windows-x64-setup.exe.cat"
     );
     assert_eq!(
         found.portable.package.name,
