@@ -3,7 +3,45 @@ name = "riverswarm"
 version = "0.1.0-dev"
 edition = "2024"
 publish = false
+default-run = "riverswarm"
+
+[features]
+windows-desktop = ["dep:serde", "dep:serde_json", "dep:semver", "dep:sha2", "dep:zip"]
+
+[[bin]]
+name = "riverswarm-desktop"
+path = "src/bin/riverswarm-desktop.rs"
+required-features = ["windows-desktop"]
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 libloading = "0.8.9"
-windows-sys = { version = "0.61.2", features = ["Win32_System_Hypervisor", "Win32_System_Memory"] }
+semver = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+zip = { version = "9.10.1", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Hypervisor",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
