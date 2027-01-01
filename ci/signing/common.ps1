@@ -32,6 +32,59 @@ function Get-CertificateDigest($Certificate) {
     finally { $hasher.Dispose() }
 }
 
+function Test-RevocationLocator($Certificate) {
+    # A distribution point or authority-information-access extension may
+    # advertise a CRL or OCSP responder. Preserve fail-closed lookup for both.
+    foreach ($extension in $Certificate.Extensions) {
+        if ($extension.Oid.Value -in '2.5.29.31','1.3.6.1.5.5.7.1.1') { return $true }
+    }
+    return $false
+}
+
+function Assert-PinnedPublisherChain($Publisher, $Policy) {
+    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
+    $root = $null
+    $issuer = $null
+    try {
+        $root = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            (Join-Path $PSScriptRoot 'certs\root.der'))
+        $issuer = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            (Join-Path $PSScriptRoot 'certs\intermediate.der'))
+        $settings = $chain.ChainPolicy
+        [void]$settings.ExtraStore.Add($issuer)
+        if ($settings.PSObject.Properties['CustomTrustStore']) {
+            $settings.TrustMode = 'CustomRootTrust'
+            [void]$settings.CustomTrustStore.Add($root)
+        } else {
+            # .NET Framework still requires the root to be trusted by Windows.
+            [void]$settings.ExtraStore.Add($root)
+        }
+        [void]$settings.ApplicationPolicy.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
+        $settings.RevocationMode = 'Online'
+        $settings.RevocationFlag = 'ExcludeRoot'
+        # Authenticode and SignTool evaluate validity at the verified timestamp.
+        $flags = [Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreNotTimeValid
+        if (!(Test-RevocationLocator $Publisher)) {
+            $flags = $flags -bor [Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreEndRevocationUnknown
+        }
+        if (!(Test-RevocationLocator $issuer)) {
+            $flags = $flags -bor [Security.Cryptography.X509Certificates.X509VerificationFlags]::IgnoreCertificateAuthorityRevocationUnknown
+        }
+        $settings.VerificationFlags = $flags
+        $valid = $chain.Build($Publisher)
+        $actual = @($chain.ChainElements | ForEach-Object { Get-CertificateDigest $_.Certificate })
+        $expected = @($Policy.publisherSha256, $Policy.intermediateSha256, $Policy.rootSha256)
+        if (!$valid -or $actual.Count -ne 3 -or ($actual -join '/') -ne ($expected -join '/')) {
+            $status = @($chain.ChainStatus | ForEach-Object { $_.Status.ToString() }) -join ','
+            throw "Publisher hierarchy verification failed (built=$valid, status=[$status], observed SHA-256=[$($actual -join ',')])."
+        }
+    } finally {
+        $chain.Dispose()
+        if ($issuer) { $issuer.Dispose() }
+        if ($root) { $root.Dispose() }
+    }
+}
+
 function Assert-RiverPublisher([string]$Path) {
     $policy = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'trust.json') | ConvertFrom-Json
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
@@ -44,18 +97,7 @@ function Assert-RiverPublisher([string]$Path) {
     $tool = Get-RiverSignTool
     & $tool verify /pa /all /tw /v $Path | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Windows SDK signature/timestamp verification failed ($LASTEXITCODE): $Path" }
-    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
-    try {
-        # SignTool above validates Authenticode time and timestamp. This chain
-        # build identifies the actual private trust path even after leaf expiry.
-        $chain.ChainPolicy.VerificationFlags = 'IgnoreNotTimeValid'
-        [void]$chain.ChainPolicy.ApplicationPolicy.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.3'))
-        if (!$chain.Build($signature.SignerCertificate) -or $chain.ChainElements.Count -ne 3 -or
-            (Get-CertificateDigest $chain.ChainElements[1].Certificate) -ne $policy.intermediateSha256 -or
-            (Get-CertificateDigest $chain.ChainElements[2].Certificate) -ne $policy.rootSha256) {
-            throw "The signing certificate does not validate through the approved CurtPME hierarchy: $Path"
-        }
-    } finally { $chain.Dispose() }
+    Assert-PinnedPublisherChain $signature.SignerCertificate $policy
 }
 
 function Assert-CatalogContents([string]$Catalog, [string]$MemberDirectory, [string]$MemberName, [string]$Digest) {
