@@ -1,0 +1,142 @@
+use std::{
+    ffi::OsString,
+    fs::{File, OpenOptions},
+    io::Read,
+    os::windows::{
+        ffi::OsStringExt,
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::{Component, Path, PathBuf, Prefix},
+};
+
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetFileInformationByHandle, QueryDosDeviceW,
+};
+
+fn error_path(path: &Path, reason: impl std::fmt::Display) -> String {
+    format!("Cannot verify updater path {} ({reason}).", path.display())
+}
+
+pub(super) struct HeldFiles {
+    handles: Vec<File>,
+}
+
+impl HeldFiles {
+    pub(super) fn lock_root(root: &Path) -> Result<Self, String> {
+        let mut held = Self {
+            handles: Vec::new(),
+        };
+        let mut components = root.components();
+        let drive = match components.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+                _ => return Err("Updater requires a local Windows drive.".into()),
+            },
+            _ => return Err("Updater requires an absolute package path.".into()),
+        };
+        if components.next() != Some(Component::RootDir)
+            || components.as_path().as_os_str().is_empty()
+        {
+            return Err("Updater requires an application directory below the drive root.".into());
+        }
+        check_local_volume(drive)?;
+        let mut directories = root.ancestors().collect::<Vec<_>>();
+        directories.reverse();
+        for directory in directories {
+            if directory
+                .components()
+                .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
+            {
+                return Err("Updater refuses a relative path component.".into());
+            }
+            held.hold_directory(directory)?;
+        }
+        Ok(held)
+    }
+
+    pub(super) fn hold_directory(&mut self, path: &Path) -> Result<(), String> {
+        // Deny directory renames, retaining the lookup chain through helper
+        // startup. Existing writers may still use other children of shared ancestors.
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| error_path(path, e))?;
+        let info = file.metadata().map_err(|e| error_path(path, e))?;
+        if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !info.is_dir() {
+            return Err(error_path(path, "expected a plain directory"));
+        }
+        self.handles.push(file);
+        Ok(())
+    }
+
+    pub(super) fn hold_file(&mut self, path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| error_path(path, e))?;
+        let info = file.metadata().map_err(|e| error_path(path, e))?;
+        if !info.is_file()
+            || info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || info.len() > limit as u64
+        {
+            return Err(error_path(path, "expected a bounded plain file"));
+        }
+        let mut identity = BY_HANDLE_FILE_INFORMATION::default();
+        // The File owns a live handle and identity is a writable result buffer.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut identity) } == 0
+            || identity.nNumberOfLinks != 1
+        {
+            return Err(error_path(
+                path,
+                "file identity is unavailable or shared by hard links",
+            ));
+        }
+        let mut data = Vec::with_capacity(info.len() as usize);
+        (&mut file)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| error_path(path, e))?;
+        if data.len() as u64 != info.len() {
+            return Err(error_path(path, "file length changed while opening"));
+        }
+        self.handles.push(file);
+        Ok(data)
+    }
+}
+
+fn check_local_volume(letter: u8) -> Result<(), String> {
+    let drive = [letter as u16, ':' as u16, 0];
+    let mut targets = [0u16; 1024];
+    // The drive identifier is NUL terminated. Only the first current mapping
+    // is active; Windows can return obsolete mappings after it.
+    let count =
+        unsafe { QueryDosDeviceW(drive.as_ptr(), targets.as_mut_ptr(), targets.len() as u32) };
+    let current = targets
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(targets.len());
+    let target = OsString::from_wide(&targets[..current]);
+    if count == 0
+        || !target
+            .to_string_lossy()
+            .starts_with(r"\Device\HarddiskVolume")
+    {
+        return Err("Updater requires a local volume without a redirected drive mapping.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn recovery_tree(held: &mut HeldFiles, root: &Path) -> Result<PathBuf, String> {
+    let transaction = root.join(".riverswarm-transaction");
+    held.hold_directory(&transaction)?;
+    let staged = transaction.join("new");
+    held.hold_directory(&staged)?;
+    Ok(staged)
+}
