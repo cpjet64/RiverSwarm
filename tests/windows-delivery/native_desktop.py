@@ -72,6 +72,7 @@ create_desktop = bind(_USER, "CreateDesktopW", HANDLE, wt.LPCWSTR, POINTER, POIN
 close_desktop = bind(_USER, "CloseDesktop", wt.BOOL, HANDLE)
 enum_desktop = bind(_USER, "EnumDesktopWindows", wt.BOOL, HANDLE, _CALLBACK, wt.LPARAM)
 enum_children = bind(_USER, "EnumChildWindows", wt.BOOL, wt.HWND, _CALLBACK, wt.LPARAM)
+get_child = bind(_USER, "GetDlgItem", wt.HWND, wt.HWND, ct.c_int)
 get_pid = bind(_USER, "GetWindowThreadProcessId", wt.DWORD, wt.HWND, ct.POINTER(wt.DWORD))
 class_name = bind(_USER, "GetClassNameW", ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int)
 send = bind(_USER, "SendMessageTimeoutW", wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM,

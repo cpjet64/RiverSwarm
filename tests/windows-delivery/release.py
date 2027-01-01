@@ -142,7 +142,7 @@ def extract_msi(msi, image):
 
 
 def verify(artifacts, version, scratch):
-    from desktop import exercise
+    from desktop import exercise, manual_check
 
     signtool = sdk_tool()
     base = f"RiverSwarm-{version}-windows-x64"
@@ -161,6 +161,12 @@ def verify(artifacts, version, scratch):
     require(portable_inventory == installed_inventory, "MSI and ZIP install different application bytes")
     for root, kind in [(installed, "installed"), (portable, "portable")]:
         exercise(root / DESKTOP, version, scratch / ("profile-" + kind))
+    # A real manual request is allowed when the user has disabled automatic checks.
+    manual_check(portable / DESKTOP, version, scratch / "manual-clean", tampered=False)
+    # Change only the disposable extracted CLI. Keep the signed desktop and worker intact.
+    with (portable / CLI).open("ab") as file:
+        file.write(b"test mutation")
+    manual_check(portable / DESKTOP, version, scratch / "manual-tampered", tampered=True)
     print(json.dumps({"version": version, "msi_sha256": sha256(msi), "zip_sha256": sha256(archive),
                       "verified_payload_files": len(portable_inventory)}, indent=2))
 
