@@ -1,6 +1,6 @@
 # RiverSwarm
 
-RiverSwarm is an independent Rust VM manager in development. The first Windows x64 preview brings the desktop, installer, portable package, updater and a Windows Hypervisor Platform diagnostic.
+RiverSwarm is an independent Rust VM manager in development. The Windows x64 candidate includes the desktop, installer, portable package, updater and a Windows Hypervisor Platform diagnostic. Publication is on hold while we resolve an MSI rollback failure. See the [candidate changelog](CHANGELOG.md).
 
 **Development preview for disposable test environments only. Do not use it with live VMs, production workloads or valuable VM data.** The diagnostic executes a small guest program on one virtual CPU. Full guest OS installation and lifecycle management are still in development.
 
