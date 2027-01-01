@@ -7,7 +7,7 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,
     },
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Component, Path, Prefix},
 };
 
 use windows_sys::Win32::Storage::FileSystem::{
@@ -75,7 +75,28 @@ impl HeldFiles {
     }
 
     pub(super) fn hold_file(&mut self, path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-        let mut file = OpenOptions::new()
+        let (file, size) = self.lock_file(path, limit)?;
+        let mut data = Vec::with_capacity(size);
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|e| error_path(path, e))?;
+        if data.len() != size {
+            return Err(error_path(path, "file length changed while opening"));
+        }
+        Ok(data)
+    }
+
+    pub(super) fn hold_digest(&mut self, path: &Path, limit: usize) -> Result<[u8; 32], String> {
+        let (file, _) = self.lock_file(path, limit)?;
+        super::digest::sha256(file.take(limit as u64 + 1))
+    }
+
+    pub(super) fn lock_file(
+        &mut self,
+        path: &Path,
+        limit: usize,
+    ) -> Result<(&mut File, usize), String> {
+        let file = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -98,16 +119,11 @@ impl HeldFiles {
                 "file identity is unavailable or shared by hard links",
             ));
         }
-        let mut data = Vec::with_capacity(info.len() as usize);
-        (&mut file)
-            .take(limit as u64 + 1)
-            .read_to_end(&mut data)
-            .map_err(|e| error_path(path, e))?;
-        if data.len() as u64 != info.len() {
-            return Err(error_path(path, "file length changed while opening"));
-        }
         self.handles.push(file);
-        Ok(data)
+        Ok((
+            self.handles.last_mut().expect("just stored the file"),
+            info.len() as usize,
+        ))
     }
 }
 
@@ -131,12 +147,4 @@ fn check_local_volume(letter: u8) -> Result<(), String> {
         return Err("Updater requires a local volume without a redirected drive mapping.".into());
     }
     Ok(())
-}
-
-pub(super) fn recovery_tree(held: &mut HeldFiles, root: &Path) -> Result<PathBuf, String> {
-    let transaction = root.join(".riverswarm-transaction");
-    held.hold_directory(&transaction)?;
-    let staged = transaction.join("new");
-    held.hold_directory(&staged)?;
-    Ok(staged)
 }
