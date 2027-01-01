@@ -1,0 +1,3 @@
+#[cfg(all(windows, target_arch = "x86_64", feature = "windows-desktop"))]
+#[path = "desktop/trust/mod.rs"]
+pub mod update_trust;
