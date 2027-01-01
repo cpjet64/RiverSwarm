@@ -1,6 +1,6 @@
 # RiverSwarm changelog
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2027-01-01
 
 Windows development preview — for disposable test environments only. Do not use this release with live VMs, production workloads, or valuable VM data.
 
