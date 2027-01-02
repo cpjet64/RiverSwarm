@@ -1,6 +1,6 @@
 # GitHub distribution mirror
 
-Push to the private GitLab project `cpjet64/riverswarm`, project ID 337. Its downstream is `https://github.com/cpjet64/RiverSwarm`. GitLab CI verifies the Rust CLI and release synchronization on Debian and macOS. Run the Windows gates in the README before each normal push. Windows hardware acceptance requires the native x64 WHP test.
+Push to the private GitLab project `cpjet64/riverswarm`, project ID 337. Its downstream is `https://github.com/cpjet64/RiverSwarm`. GitLab CI checks the shared Rust core and CLI on Windows x64, Debian and macOS. Windows also runs its desktop, installer, updater and offline guest harness tests. Run the [native Windows checks](../README.md#validation) before pushing. The [real guest procedure](../tests/guest-boot/README.md) is a separate opt-in test. A green source pipeline alone establishes neither hardware acceleration nor guest persistence.
 
 ## Setup
 
@@ -10,7 +10,7 @@ Push to the private GitLab project `cpjet64/riverswarm`, project ID 337. Its dow
 
 ## Publish a Windows candidate
 
-Prepare the exact versioned release from a validated `main` commit. The candidate commit updates the Cargo version, lockfile version and dated `CHANGELOG.md` section. Use the subject `Prepare Windows release v<VERSION>`. Push that commit to private GitLab. The protected Windows job builds the release files, signs them and records their digests. Exercise those candidate bytes before creating the release tag.
+Prepare the exact versioned release from a validated `main` commit. The `windows-protected`, `debian-protected` and `macos-protected` jobs must all report that same parent commit in `verified-source.sha`. The candidate commit updates the Cargo version, lockfile version and dated `CHANGELOG.md` section. Use the subject `Prepare Windows release v<VERSION>`. Push that commit to private GitLab. The protected Windows job builds the release files, signs them and records their digests. Exercise those candidate bytes before creating the release tag.
 
 When publication is approved, create the protected annotated version tag on the accepted candidate commit. Use the annotation `Windows candidate job: <job ID>` to identify the exact verified job. The pipeline retrieves the signed files from that job and copies the tagged changelog entry into the release notes. GitHub publishes the v0.1.0 Windows development preview as a prerelease, outside the stable update channel.
 

@@ -4,7 +4,12 @@
 
 Unreleased development build for disposable test environments only. Do not use it with live VMs, production workloads or valuable VM data.
 
-- Start the shared VM core for Windows, macOS and Linux. Each VM has a persistent identity, CPU, memory and disk limits, and an explicit choice of native acceleration or software emulation.
+- Create and reopen VMs with the Windows desktop or the shared Windows, macOS and Linux CLI. Each machine has an ID, CPU and memory limits, and a private sparse disk.
+- Start from an ISO, boot from disk or use the serial console. Choose native acceleration or software emulation explicitly. Supply a trusted x86-64 QEMU installation separately. Guest networking is disabled.
+- Request shutdown, force a stop explicitly, or remove a stopped machine after confirmation. The desktop blocks updates and normal closure while it owns a guest.
+- Check recovery after a manager exit and verify guest files across independent Alpine boots on Windows. Real guest acceptance on macOS and Linux hosts, other guest operating systems, and production recovery are still outstanding.
+
+This is a source preview. No 0.2.0 installer, portable ZIP or update has been published.
 
 ## [0.1.0] - 2027-01-01
 

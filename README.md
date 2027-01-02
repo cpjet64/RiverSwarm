@@ -1,10 +1,10 @@
 # RiverSwarm
 
-RiverSwarm is an independent Rust VM manager in development. The Windows x64 preview includes a desktop, an updater and a Windows Hypervisor Platform diagnostic. Open the setup EXE and choose **Just for me** or **All users**, or extract the **portable ZIP** in a writable folder.
+RiverSwarm is an independent Rust VM manager in development. **Use disposable test environments only. Do not use live VMs, production workloads or valuable data.**
 
-**Development preview for disposable test environments only. Do not use it with live VMs, production workloads or valuable VM data.** The diagnostic executes a small guest program on one virtual CPU. Full guest OS installation and lifecycle management are still in development.
+**Building from source** gives you RiverSwarm `0.2.0-dev.1`. Create a VM, install an x86-64 operating system from local media, shut it down and boot from its private disk. The [VM guide](docs/virtual-machines.md) covers the Windows desktop, the shared Windows, macOS and Linux CLI, QEMU prerequisites and recovery. The only real guest qualification so far is the [offline Alpine test on Windows x64](tests/guest-boot/README.md).
 
-See the [Windows preview guide](docs/windows.md) for installation and updates, the [changelog](CHANGELOG.md) for versioned notes, and [GitHub Releases](https://github.com/cpjet64/RiverSwarm/releases) for published packages.
+**Downloading [v0.1.0](https://github.com/cpjet64/RiverSwarm/releases/tag/v0.1.0)** gives you the earlier Windows x64 preview with the desktop, updater and hypervisor diagnostic. VM management is still unreleased. Choose **Just for me** or **All users** in setup, or extract the **portable ZIP** in a writable folder. See the [Windows guide](docs/windows.md) and [changelog](CHANGELOG.md).
 
 ## Run the Windows probe
 
@@ -18,19 +18,30 @@ The probe creates its own partition with one virtual CPU and a single 4 KiB gues
 
 ## Validation
 
+The regular Windows x64 verification uses a hidden test desktop, disposable files and a simulated QEMU peer. It checks the VM library and lifecycle, CLI, desktop, setup choices, packaging, updater and offline boot-test parser. It does not launch a VM, change Windows features or sign anything.
+
 ```powershell
+.\ci\verify-windows-source.ps1
+```
+
+For the shared core and CLI on macOS and Linux, run the following from a native Rust checkout.
+
+```sh
 cargo fmt --all --check
-cargo clippy --locked --all-targets --features windows-desktop -- -D warnings
-cargo test --locked --all-targets --features windows-desktop
-py -3 -B -m unittest discover -s tests -p "test_*.py"
-cargo build --locked --release --bins --features windows-desktop
-py -3 -B tests/windows-delivery/setup_dialog.py --stub target/release/riverswarm-setup.exe --version (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
-py -3 -B tests/windows-delivery/session_startup.py --application target/release/riverswarm-desktop.exe
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+cargo build --locked --release
+./target/release/riverswarm --version
+```
+
+On Windows x64 the following optional tests access the local hypervisor and public GitHub feed respectively. Coordinate before using host virtualization.
+
+```powershell
 cargo test --locked --test commands private_vcpu_runs_arithmetic_and_halts -- --ignored --exact
 cargo test --locked --features windows-desktop --bin riverswarm-update reads_live_anonymous_release_metadata_and_validates_the_github_asset_redirect -- --ignored
 ```
 
-The final two commands exercise the real Windows hypervisor and the anonymous public GitHub update feed. The Windows-only packaging and isolated install tests are described in the [packaging guide](packaging/windows/README.md). Other hosts can run the CLI checks with Cargo's default features. No full guest operating system has passed RiverSwarm acceptance yet.
+Follow the [real guest test](tests/guest-boot/README.md) separately to install Alpine, write two guest-generated files and verify them across fresh processes and disk-only boots. It can also check an additional cold boot after a disposable Windows host restarts. The [packaging guide](packaging/windows/README.md) covers isolated Windows installation tests.
 
 ## Product scope
 
@@ -38,7 +49,7 @@ Windows, macOS and Linux are each requested as both host and guest families. Rec
 
 | Physical host | Windows guest | Linux guest | macOS guest |
 | --- | --- | --- | --- |
-| Windows, first host | Planned | Planned | Requested, execution and licensing unresolved |
+| Windows x64 | Planned | Alpine 3.22.8 x86-64, offline installation and persistence with WHPX | Requested, execution and licensing unresolved |
 | macOS | Planned | Planned | Planned on eligible Apple hardware |
 | Linux | Planned | Planned | Requested, execution and licensing unresolved |
 

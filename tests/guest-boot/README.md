@@ -43,6 +43,7 @@ $test = @{
 Choose `native` to require Windows Hypervisor Platform (WHPX). `software` requires
 TCG. A missing or mismatched accelerator report fails the test. Only child processes
 get the test library and QEMU settings. Each boot runs a fresh `vm run` command.
+Use the optional `-DiagnosticLog` switch to keep a filtered progress log for this pinned guest in the private run directory. Do not publish these local logs.
 Allow up to 300 seconds to install and 160 seconds per disk boot, plus up to 30
 seconds for each poweroff. Use process exit status and `evidence.json` together.
 
@@ -55,7 +56,7 @@ seconds for each poweroff. Use process exit status and `evidence.json` together.
 3. Another disk-only boot reads both files. A fresh serial challenge, distinct Linux
    boot IDs and matching SHA-256 digests are required. The host sends no expected file
    contents or digests. Successful runs delete the test VM and verify the library is
-   empty. The JSON records program and media hashes, boot evidence and status `passed`.
+   empty. Every boot requires the selected accelerator and a QMP `guest-shutdown` event. A reset, abnormal exit or extra diagnostic fails the test. The JSON records program and media hashes, boot evidence and status `passed`.
    It excludes raw console output and payload bytes.
 
 The test guest has a dedicated boot probe in `/etc/inittab` and no network. This proves
@@ -77,3 +78,39 @@ requires a fourth Linux boot and both original file hashes. Success removes the 
 and writes `evidence-after-host-restart.json`. On failure, inspect the reported stage
 and preserve the isolated run directory for diagnosis. Check `vm show` with
 `RIVERSWARM_HOME` set to that run's `library` before removing any failed VM.
+
+### Optional live controls on a second, blank disk
+
+Run this within the same approved test window. Use a **new directory**. The test
+waits for the Alpine installer prompt and withholds the partitioning challenge.
+It rejects a second start and a deletion while active, confirms that an
+unanswered ACPI request leaves the guest alive, then explicitly forces a stop.
+It also interrupts its own manager, verifies that its QEMU process exits, checks
+the failed state and removes the test machine. The result is `controls.json`.
+
+```powershell
+$controls = $test.Clone()
+$controls.RunDirectory = '.ci-cache\guest-controls-01'
+.\tests\guest-boot\Test-GuestControls.ps1 @controls -MediaDirectory .ci-cache\alpine-boot
+```
+
+### Check captured evidence offline
+
+Use a Windows development machine with Python 3.11 or newer. Supply the SHA-256
+digests of the exact CLI and engine binaries you staged. With a Windows restart
+and the separate controls test, use the following.
+
+```powershell
+$boot = $test.RunDirectory
+$cliHash = (Get-FileHash -LiteralPath $test.RiverSwarm -Algorithm SHA256).Hash
+$qemuHash = (Get-FileHash -LiteralPath $test.Qemu -Algorithm SHA256).Hash
+py -3 -B tests/windows-delivery/guest_evidence.py "$boot\evidence-after-host-restart.json" `
+    --accel $test.Accel --cli-sha256 $cliHash --qemu-sha256 $qemuHash `
+    --before-restart "$boot\evidence.json" --controls "$($controls.RunDirectory)\controls.json"
+```
+
+For a normal three-boot test, give `evidence.json` as the first argument and omit
+`--before-restart`. Omit `--controls` if that separate test did not run. The
+checker validates IDs, hashes, boot order, media, shutdown, timestamps and removal
+across the captures. It needs a trusted test record. It cannot authenticate the
+origin of an arbitrary JSON file or replace the real guest run.

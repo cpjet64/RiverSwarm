@@ -30,6 +30,10 @@ To check a downloaded package with the release verifier, place its matching cata
 .\ci\signing\verify-file.ps1 -Path .\RiverSwarm-0.1.0-windows-x64.zip.cat -Member .\RiverSwarm-0.1.0-windows-x64.zip
 ```
 
+## VM management in 0.2.0 development builds
+
+The [VM guide](virtual-machines.md) covers the source preview. Both installation scopes and portable copies use the current user's VM library, separate from the application directory. Keep the whole library when changing editions. Shut down guests and exit the desktop and CLI before servicing any copy. Rolling back to the signed v0.1.0 preview leaves the library on disk, but that version cannot open it.
+
 ## Update settings
 
 While open, the desktop checks public GitHub Releases for stable updates. When a newer version is available, it shows the release notes and offers **Update** or **Defer**. The default interval is one day. Choose 1–43,200 minutes or clear **Check automatically** and save. **Check now** works even when automatic checks are off.
