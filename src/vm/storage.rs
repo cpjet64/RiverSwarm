@@ -140,6 +140,24 @@ fn single_database_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn database_path(path: &Path, sidecar: bool) -> io::Result<()> {
+    // SQLite can unlink a rollback journal between inspecting the directory
+    // entry and checking the file's link count. On Windows the handle may
+    // briefly report zero links or deny a new open while deletion completes.
+    // Recheck the whole path, never accept a surviving alias or wrong type.
+    for attempt in 0..=3 {
+        match plain(path, false).and_then(|_| single_database_file(path)) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if sidecar && attempt < 3 => {
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
 fn directories(path: &Path, create: bool) -> io::Result<()> {
     #[cfg(windows)]
     let builder = fs::DirBuilder::new();
@@ -177,12 +195,8 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("VM library directory {}: {e}", root.display()))?;
     for suffix in ["", "-journal", "-shm", "-wal"] {
         let path = root.join(format!("library.sqlite3{suffix}"));
-        match plain(&path, false).and_then(|_| single_database_file(&path)) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            check => {
-                check.map_err(|e| format!("Unsafe VM database file {}: {e}", path.display()))?
-            }
-        }
+        database_path(&path, !suffix.is_empty())
+            .map_err(|e| format!("Unsafe VM database file {}: {e}", path.display()))?;
     }
     Ok(machines)
 }
@@ -220,14 +234,24 @@ impl Disk {
         self.dir.join("disk.raw")
     }
 
-    fn marker(&self, disk: &File) -> io::Result<String> {
+    fn owner_prefix(&self, lease: &File) -> io::Result<String> {
+        // A copied marker has the same bytes but cannot stand in for the
+        // locked file. Keep both native file identities in the record.
+        Ok(format!(
+            "RiverSwarm v2 {} {} {} ",
+            self.id,
+            self.bytes,
+            identity(lease)?
+        ))
+    }
+
+    fn marker(&self, disk: &File, lease: &File) -> io::Result<String> {
         if disk.metadata()?.len() != self.bytes {
             return Err(io::Error::other("VM disk length changed."));
         }
         Ok(format!(
-            "RiverSwarm v1 {} {} {}\n",
-            self.id,
-            self.bytes,
+            "{}{}\n",
+            self.owner_prefix(lease)?,
             identity(disk)?
         ))
     }
@@ -241,8 +265,8 @@ impl Disk {
             sparse(&disk)?;
             disk.set_len(self.bytes)?;
             disk.sync_all()?;
-            let marker = self.marker(&disk)?;
             let mut lease = File::create_new(&owner)?;
+            let marker = self.marker(&disk, &lease)?;
             lease.write_all(marker.as_bytes())?;
             lease.sync_all()
         })();
@@ -260,7 +284,7 @@ impl Disk {
         let owner = self.dir.join("owner");
         plain(&owner, false)?;
         let mut lease = File::options().read(true).write(true).open(owner)?;
-        identity(&lease)?;
+        let prefix = self.owner_prefix(&lease)?;
         match lease.try_lock() {
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(std::fs::TryLockError::Error(e)) => return Err(e),
@@ -270,8 +294,10 @@ impl Disk {
         Read::by_ref(&mut lease)
             .take(256)
             .read_to_string(&mut text)?;
-        if !text.starts_with(&format!("RiverSwarm v1 {} {} ", self.id, self.bytes)) {
-            return Err(io::Error::other("Invalid VM owner record."));
+        if !text.starts_with(&prefix) {
+            return Err(io::Error::other(
+                "Invalid VM owner record or changed lease identity.",
+            ));
         }
         Ok(Some((lease, text)))
     }
@@ -288,7 +314,7 @@ impl Disk {
             matches!(fs::symlink_metadata(&disk), Err(e) if e.kind() == io::ErrorKind::NotFound);
         let current = if restore { &staged } else { &disk };
         plain(current, false)?;
-        if text != self.marker(&File::open(current)?)? {
+        if text != self.marker(&File::open(current)?, &lease)? {
             return Err(io::Error::other(
                 "VM disk identity does not match its owner record.",
             ));
@@ -346,6 +372,11 @@ impl Disk {
     pub fn finish_delete(&self, lease: Option<File>) -> io::Result<()> {
         if let Some(mut lock) = lease {
             directories(&self.dir, false)?;
+            let owner = self.dir.join("owner");
+            plain(&owner, false)?;
+            if identity(&lock)? != identity(&File::open(&owner)?)? {
+                return Err(io::Error::other("Owner record changed."));
+            }
             let staged = self.dir.join("removing.raw");
             if !missing(&staged)? {
                 plain(&staged, false)?;
@@ -354,15 +385,10 @@ impl Disk {
                 Read::by_ref(&mut lock)
                     .take(256)
                     .read_to_string(&mut text)?;
-                if text != self.marker(&File::open(&staged)?)? {
+                if text != self.marker(&File::open(&staged)?, &lock)? {
                     return Err(io::Error::other("Staged disk identity changed."));
                 }
                 fs::remove_file(staged)?;
-            }
-            let owner = self.dir.join("owner");
-            plain(&owner, false)?;
-            if identity(&lock)? != identity(&File::open(&owner)?)? {
-                return Err(io::Error::other("Owner record changed."));
             }
             fs::remove_file(owner)?;
             drop(lock);

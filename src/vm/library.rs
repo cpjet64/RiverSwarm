@@ -13,6 +13,9 @@ use std::{
 
 // "RSVM". Refuse databases from other applications or a later schema.
 const APP_ID: u32 = 0x5253564d;
+// Version 1 was an unpublished, disposable prototype without durable
+// deletion intent or a binding to the original lease file.
+const SCHEMA_VERSION: u32 = 2;
 const SCHEMA: &str = "
 CREATE TABLE machines(
     id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=32 AND id NOT GLOB '*[^0-9a-f]*'),
@@ -49,9 +52,10 @@ fn initialize(conn: &Connection) -> Result<(), String> {
             tx.execute_batch(SCHEMA).map_err(db)?;
             tx.pragma_update(None, "application_id", APP_ID)
                 .map_err(db)?;
-            tx.pragma_update(None, "user_version", 1).map_err(db)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(db)?;
         }
-        (APP_ID, 1) => {}
+        (APP_ID, SCHEMA_VERSION) => {}
         _ => {
             return Err(
                 "Unrecognized VM library or unsupported schema. Check the library path.".into(),

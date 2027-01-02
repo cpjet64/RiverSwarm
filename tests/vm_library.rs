@@ -92,6 +92,45 @@ fn creating_the_same_name_concurrently_yields_only_one_disk() {
 }
 
 #[test]
+fn concurrent_library_reads_tolerate_committing_sqlite_journals() {
+    let (root, db, vm, _file) = create_one();
+    drop(db);
+    let path = root.path().join("library.sqlite3");
+    let gate = Arc::new(Barrier::new(2));
+    let ready = gate.clone();
+    let writer = thread::spawn(move || {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        ready.wait();
+        for i in 0..80 {
+            conn.execute("UPDATE machines SET last_error=?1", [i.to_string()])
+                .unwrap();
+        }
+    });
+    gate.wait();
+    for _ in 0..80 {
+        let open = Library::open(root.path()).unwrap();
+        assert_eq!(open.get(&vm.id).unwrap().state, State::Stopped);
+    }
+    writer.join().unwrap();
+    let db = Library::open(root.path()).unwrap();
+    assert_eq!(db.get(&vm.id).unwrap().last_error.as_deref(), Some("79"));
+}
+
+#[test]
+fn database_and_sidecar_aliases_are_refused_without_modifying_the_original() {
+    for suffix in ["", "-journal", "-shm", "-wal"] {
+        let dir = scratch();
+        let original = dir.path().join("unrelated");
+        fs::write(&original, b"leave intact").unwrap();
+        let file = dir.path().join(format!("library.sqlite3{suffix}"));
+        fs::hard_link(&original, &file).unwrap();
+        assert!(Library::open(dir.path()).is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"leave intact");
+        assert_eq!(fs::read(&file).unwrap(), b"leave intact");
+    }
+}
+
+#[test]
 fn invalid_id_cannot_traverse_and_unknown_contents_are_preserved() {
     let (dir, mut db, vm, file) = create_one();
     for id in ["../", ".", "A", &"A".repeat(32), &"0".repeat(32), &vm.name] {
@@ -167,6 +206,34 @@ fn lease_protects_even_a_stopped_record_and_lost_supervisors_are_reported() {
 }
 
 #[test]
+fn a_copied_owner_cannot_replace_a_live_lease_or_authorize_deletion() {
+    let (root, mut db, vm, file) = create_one();
+    let owner = file.with_file_name("owner");
+    let original = root.path().join("original-owner");
+    let bytes = fs::read(&owner).unwrap();
+    let lease = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&owner)
+        .unwrap();
+    lease.try_lock().unwrap();
+    let conn = rusqlite::Connection::open(root.path().join("library.sqlite3")).unwrap();
+    conn.execute("UPDATE machines SET state='running'", [])
+        .unwrap();
+    fs::rename(&owner, &original).unwrap();
+    fs::write(&owner, &bytes).unwrap();
+    assert!(db.get(&vm.id).is_err());
+    assert!(db.delete(&vm.id).is_err());
+    assert!(file.is_file());
+    assert_eq!(fs::read(&owner).unwrap(), bytes);
+    fs::remove_file(&owner).unwrap();
+    fs::rename(&original, &owner).unwrap();
+    assert_eq!(db.get(&vm.id).unwrap().state, State::Running);
+    drop(lease);
+    db.delete(&vm.id).unwrap();
+}
+
+#[test]
 fn interrupted_removal_can_only_resume_with_the_original_disk() {
     let (_root, mut db, vm, file) = create_one();
     let staged = file.with_file_name("removing.raw");
@@ -180,9 +247,13 @@ fn interrupted_removal_can_only_resume_with_the_original_disk() {
 }
 
 #[test]
-fn wrong_database_or_newer_schema_is_left_intact() {
+fn unrelated_and_incompatible_libraries_are_left_intact() {
     assert!(Library::open(Path::new("relative")).is_err());
-    for ddl in ["CREATE TABLE other(data TEXT)", "PRAGMA user_version=2"] {
+    for ddl in [
+        "CREATE TABLE other(data TEXT)",
+        "PRAGMA application_id=0x5253564d; PRAGMA user_version=1",
+        "PRAGMA application_id=0x5253564d; PRAGMA user_version=3",
+    ] {
         let dir = scratch();
         let path = dir.path().join("library.sqlite3");
         let conn = rusqlite::Connection::open(&path).unwrap();
