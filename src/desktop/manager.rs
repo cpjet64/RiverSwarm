@@ -118,7 +118,10 @@ impl Manager {
         let message = match machine.state {
             State::Stopping => "Waiting for the guest to shut down.",
             State::Starting => "Starting the guest. Keep RiverSwarm open.",
-            State::Running => "Running. Shut down the guest before closing or updating RiverSwarm.",
+            State::Running => machine
+                .last_error
+                .as_deref()
+                .unwrap_or("Running. Shut down the guest before closing or updating RiverSwarm."),
             _ if self.busy(machine) => "Waiting for the VM operation to finish.",
             State::Failed => machine
                 .last_error

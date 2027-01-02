@@ -61,6 +61,23 @@ fn preview_and_panel_headings_fit_their_native_controls() {
 }
 
 #[test]
+fn refused_shutdown_keeps_explicit_controls_and_explains_the_failure() {
+    let window = Window::create().unwrap();
+    let ui = Controls::new(window.0, instance()).unwrap();
+    let mut manager = Manager::default();
+    let mut guest = machine(State::Running);
+    let reason = "Shutdown request failed. No ACPI support.";
+    guest.last_error = Some(reason.into());
+    manager.populate(&ui, vec![guest], None).unwrap();
+    let mut text = [0_u16; 128];
+    let len = unsafe { GetWindowTextW(ui.item(MESSAGE), text.as_mut_ptr(), text.len() as i32) };
+    assert_eq!(String::from_utf16_lossy(&text[..len as usize]), reason);
+    assert!(enabled(&ui, STOP) && enabled(&ui, FORCE));
+    assert!(!enabled(&ui, REMOVE));
+    drop(window);
+}
+
+#[test]
 fn native_actions_follow_the_runtime_state_and_report_failures() {
     let window = Window::create().unwrap();
     let ui = Controls::new(window.0, instance()).unwrap();

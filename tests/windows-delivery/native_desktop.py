@@ -170,10 +170,13 @@ def environment(vars_):
     return ct.create_unicode_buffer("\0".join(f"{key}={value}" for key, value in items) + "\0\0")
 
 
-def make_job():
+def make_job(no_children):
     job = checked(create_job(None, None))
     limits = Limits()
     limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if no_children:
+        limits.basic.flags |= 0x0008  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        limits.basic.process_limit = 1
     try:
         checked(set_job(job, 9, ct.byref(limits), ct.sizeof(limits)))
         return job
@@ -195,6 +198,7 @@ def start(executable, profile, desktop, job, arguments):
         "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "USERPROFILE",
     )})
     settings["RIVERSWARM_HOME"] = str(profile / "guests")
+    settings["RIVERSWARM_QEMU"] = str(profile / "missing-engine.exe")
     for key in ("LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "USERPROFILE"):
         os.makedirs(settings[key], exist_ok=True)
     command = ct.create_unicode_buffer(subprocess.list2cmdline([str(executable), *arguments]))
@@ -218,12 +222,12 @@ def start(executable, profile, desktop, job, arguments):
 
 
 @contextmanager
-def private_app(executable, profile, arguments=()):
+def private_app(executable, profile, arguments=(), *, no_children=False):
     name = "RiverSwarmTest-" + uuid4().hex
     with ExitStack() as cleanup:
         desk = checked(create_desktop(name, None, None, 0, 0x01FF, None))
         cleanup.callback(lambda: checked(close_desktop(desk)))
-        job = make_job()
+        job = make_job(no_children)
         cleanup.callback(lambda: checked(close(job)))
         proc = start(executable, profile, name, job, arguments)
         cleanup.callback(lambda: checked(close(proc.process)))

@@ -14,6 +14,7 @@ from uuid import uuid4
 from desktop import check_window, require
 
 if os.name == "nt":
+    import _winapi
     import native_desktop as ui
 
     visible = ui.bind(ui._USER, "IsWindowVisible", wt.BOOL, wt.HWND)
@@ -281,6 +282,56 @@ def round_trip(exe, profile, version):
         app.close_normally(hwnd)
 
 
+def missing_engine(exe, profile, version):
+    home = profile / "guests"
+    require(not (profile / "missing-engine.exe").exists(), "Expected an absent engine")
+    # Also prohibit child processes in case the app ever ignores the override.
+    with ui.private_app(exe, profile, no_children=True) as app:
+        hwnd = open_library(app, version)
+        saved = create(hwnd, home, FIRST, 64, True)
+        ui.message(child(hwnd, START), BM_CLICK)
+        ui.until(lambda: "RIVERSWARM_QEMU" in ui.label(child(hwnd, STATUS)))
+        require(rows(hwnd)[0].startswith("Failed"), "A failed start looked like a running VM")
+        require(enabled(child(hwnd, START)), "Cannot retry after correcting the engine path")
+        require(not enabled(child(hwnd, FORCE)), "A failed start offers force stop")
+        check_marker(*saved)
+        app.assert_no_worker()
+        app.close_normally(hwnd)
+    with ui.private_app(exe, profile, no_children=True) as app:
+        hwnd = open_library(app, version)
+        require(rows(hwnd)[0].startswith("Failed"), "Desktop restart lost the failed state")
+        require("RIVERSWARM_QEMU" in ui.label(child(hwnd, STATUS)), "Missing recovery hint")
+        check_marker(*saved)
+        remove(app, hwnd, FIRST, True)
+        empty_library(hwnd)
+        app.close_normally(hwnd)
+
+
+def redirected_library(exe, profile, version):
+    foreign = profile / "unrelated"
+    foreign.mkdir()
+    marker = foreign / "keep.txt"
+    marker.write_bytes(b"not a VM")
+    home = profile / "guests"
+    for link in (home, home / "machines"):
+        link.parent.mkdir(exist_ok=True)
+        _winapi.CreateJunction(str(foreign), str(link))
+        try:
+            with ui.private_app(exe, profile, no_children=True) as app:
+                hwnd = open_library(app, version)
+                require(not enabled(child(hwnd, NEW)), "Creation allowed under a junction")
+                require("Cannot read the VM library" in ui.label(child(hwnd, STATUS)),
+                        "Missing redirection warning")
+                click(hwnd, REFRESH)
+                require(not enabled(child(hwnd, NEW)), "Refresh accepted a junction")
+                app.close_normally(hwnd)
+        finally:
+            # Remove just this directory entry, never traverse the junction.
+            link.rmdir()
+        require(list(foreign.iterdir()) == [marker], "The external target received VM files")
+        require(marker.read_bytes() == b"not a VM", "The external file changed")
+
+
 def recovery(exe, profile, version):
     blocked = profile / "guests"
     blocked.write_bytes(b"fixture")
@@ -312,13 +363,14 @@ def main():
     with tempfile.TemporaryDirectory(dir=scratch, prefix="vm-desktop-") as folder:
         exe = Path(folder) / "riverswarm-desktop.exe"
         shutil.copyfile(args.executable.resolve(strict=True), exe)
-        for scenario in (round_trip, recovery):
+        for scenario in (round_trip, missing_engine, redirected_library, recovery):
             profile = Path(folder) / scenario.__name__
             config = profile / "localappdata" / "RiverSwarm" / "updates.json"
             config.parent.mkdir(parents=True)
             config.write_text(json.dumps({"automatic": False, "minutes": 17}), encoding="utf-8")
             scenario(exe, profile, args.version)
-    print("Verified Windows VM creation, settings, restart, disk identity, removal consent and recovery without a guest boot.")
+    print("Verified Windows VM creation, settings, restart, disk identity, missing engine, "
+          "junction rejection, removal consent and recovery without a guest boot.")
 
 
 if __name__ == "__main__":
