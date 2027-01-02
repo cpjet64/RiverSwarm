@@ -22,6 +22,11 @@ function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
 }
 
 function Test-ProofParser {
+    $native = "RiverSwarm: accelerator=whpx`nRiverSwarm: shutdown=guest-shutdown`n"
+    Assert-GuestPowerOff $native 'whpx'
+    Assert-Rejected { Assert-GuestPowerOff $native 'tcg' } 'Expected the selected'
+    Assert-Rejected { Assert-GuestPowerOff ($native.Replace('guest-shutdown', 'guest-reset')) 'whpx' } 'Expected the selected'
+    Assert-Rejected { Assert-GuestPowerOff ($native + 'extra') 'whpx' } 'Expected the selected'
     $nonce = '2468ace13579'
     $first = 'b' * 64
     $second = 'c' * 64

@@ -44,7 +44,7 @@ fi
 stage=challenge
 stty -echo
 printf '\nRS02 ready %s\n' "$phase"
-IFS= read -r challenge
+IFS= read -t 45 -r challenge
 [ "${#challenge}" = 12 ]
 case "$challenge" in *[!a-f0-9]*) exit 1 ;; esac
 
@@ -73,6 +73,6 @@ fi
 # Wait for the host to consume the entire response before cutting serial power.
 stage=shutdown
 printf '\nRS02 proof %s %s %s %s %s\n' "$phase" "$challenge" "$boot_id" "$first" "$second"
-IFS= read -r ack
+IFS= read -t 45 -r ack
 [ "$ack" = off ]
 poweroff -f

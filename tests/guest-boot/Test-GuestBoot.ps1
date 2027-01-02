@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Install')][string]$MediaDirectory,
     [Parameter(ParameterSetName = 'Install')][switch]$KeepForHostRestart,
     [Parameter(Mandatory, ParameterSetName = 'Resume')][switch]$ResumeAfterHostRestart,
+    [switch]$DiagnosticLog,
     [switch]$ConfirmDisposable
 )
 
@@ -115,7 +116,11 @@ $config = @{
     Library = Join-Path $run 'library'
     Name = 'rsboot-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
     Id = $null
+    Diagnostics = $null
     Accel = $Accel.ToLowerInvariant()
+}
+if ($DiagnosticLog) {
+    $config.Diagnostics = Join-Path $run ('progress-' + [Guid]::NewGuid().ToString('N') + '.log')
 }
 $report = New-GuestReport $config
 try {

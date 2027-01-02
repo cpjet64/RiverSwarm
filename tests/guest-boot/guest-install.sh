@@ -52,10 +52,14 @@ CONFIG
 }
 
 stage=blank
+printf '\nRS02 step blank\n'
 check_blank_target
 stage=partition
+printf '\nRS02 step partition\n'
 install_partition
 stage=packages
+printf '\nRS02 step packages\n'
 install_userspace
 stage=bootloader
+printf '\nRS02 step bootloader\n'
 install_bootloader

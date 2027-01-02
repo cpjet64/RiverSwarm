@@ -126,6 +126,16 @@ function Send-SerialLine($Process, [string]$Value) {
     $pipe.Flush()
 }
 
+function Save-GuestDiagnostic([string]$Line, [string]$File) {
+    # Only for the pinned, disconnected Alpine test. Never write console escape
+    # sequences, control bytes, command lines or challenge responses.
+    $plain = $Line -replace '\x1B\[[0-9;]*[a-zA-Z]', '' -replace '[^\x20-\x7e]', ''
+    if ($plain -match '(?i)password|token|key=|secret|RS02 proof|command line') { return }
+    if ($plain -notmatch '(?i)^(RS02 ready|RS02 failed|RS02 step|[ ]*\[|Alpine |Mounting |Installing |Loading |Starting |ERROR|WARNING|[a-z./-]+: |[a-z./-]+\.sh: |[0-9]+ bytes|Welcome|Creating |Writing |The file|Disk |Device |Calling |Failed |[a-z/]+: [a-z.]+: |mke2fs|/dev/|Linux |EXTLINUX|SYSLINUX|Booting |No boot|Invalid |Cannot |Probing |Waiting )') {return}
+    if ($plain.Length -gt 200) { $plain = $plain.Substring(0,200) }
+    [IO.File]::AppendAllText($File,$plain + [Environment]::NewLine)
+}
+
 function Read-GuestProof($Process, $Config, $Report, [string]$Phase, [int]$Seconds) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $nonce = [Guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -141,6 +151,7 @@ function Read-GuestProof($Process, $Config, $Report, [string]$Phase, [int]$Secon
         $line = $pending.Result
         if ($null -eq $line) { throw 'Guest serial channel ended without proof.' }
         $volume += $line.Length + 1
+        if ($Config.Diagnostics -and $volume -lt 64KB) { Save-GuestDiagnostic $line $Config.Diagnostics }
         if ($volume -gt 4MB) { throw 'Unexpected serial volume.' }
         if ($line -cmatch '^RS02 failed (userspace|challenge|blank|partition|packages|bootloader|mount|payload|flush|shutdown)$') {
             $Report.stage = "$Phase-$($Matches[1])"
@@ -150,6 +161,7 @@ function Read-GuestProof($Process, $Config, $Report, [string]$Phase, [int]$Secon
             $Report.stage = "$Phase-linux-failure"
             throw 'Linux reported a boot failure.'
         }
+        if ($line -cmatch '^RS02 step ([a-z]+)$') { $Report.stage = "$Phase-$($Matches[1])"; continue }
         if ($line -cnotmatch '^RS02 ') { continue }
         if (-not $ready) {
             if ($line -cne "RS02 ready $Phase") { throw 'Wrong readiness message from the guest.' }
@@ -168,6 +180,14 @@ function Read-GuestProof($Process, $Config, $Report, [string]$Phase, [int]$Secon
     }
 }
 
+function Assert-GuestPowerOff([string]$Diagnostics, [string]$Accelerator) {
+    $lines = @($Diagnostics.Trim() -split '\r?\n')
+    if ($lines.Count -ne 2 -or $lines[0] -cne "RiverSwarm: accelerator=$Accelerator" -or
+        $lines[1] -cne 'RiverSwarm: shutdown=guest-shutdown') {
+        throw 'Expected the selected accelerator and a guest-initiated poweroff.'
+    }
+}
+
 function Invoke-GuestBoot($Config, $Report, [string]$Phase, [string[]]$Media = @()) {
     if (($Phase -ceq 'install') -ne ($Media.Count -gt 0)) { throw 'Invalid media for boot phase.' }
     Assert-GuestState $Config 'stopped'
@@ -183,13 +203,12 @@ function Invoke-GuestBoot($Config, $Report, [string]$Phase, [string[]]$Media = @
             throw 'Guest did not power off cleanly.'
         }
         $accel = if ($Config.Accel -eq 'native') { 'whpx' } else { 'tcg' }
-        if ($errors.Result -cnotmatch "(?m)^RiverSwarm: accelerator=$accel\r?$" -or
-            $rest.Result -cmatch '(?m)^RS02 ') {
-            throw 'Unexpected accelerator or extra proof output.'
-        }
+        Assert-GuestPowerOff $errors.Result $accel
+        if ($rest.Result -cmatch '(?m)^RS02 ') { throw 'Unexpected extra proof output.' }
         $Report.stage = "$Phase-stopped"
         Assert-GuestState $Config 'stopped'
         $proof | Add-Member NoteProperty accelerator $accel
+        $proof | Add-Member NoteProperty shutdown 'guest-shutdown'
         $proof | Add-Member NoteProperty disk_only ($Media.Count -eq 0)
         $proof | Add-Member NoteProperty cli_pid $proc.Id
         $proof | Add-Member NoteProperty elapsed_ms $session.ElapsedMilliseconds
