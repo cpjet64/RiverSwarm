@@ -1,5 +1,7 @@
 use std::{env, process::ExitCode};
 
+mod vm_cli;
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
 
@@ -7,6 +9,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match args {
         [] => help(),
         [arg] if arg == "--help" || arg == "-h" => help(),
+        [arg, rest @ ..] if arg == "vm" => vm_cli::dispatch(rest)?,
         [arg] if arg == "--version" || arg == "-V" => {
             println!("RiverSwarm {}", env!("CARGO_PKG_VERSION"));
         }
@@ -25,16 +28,20 @@ fn run(args: &[String]) -> Result<(), String> {
 
 fn help() {
     println!(
-        "RiverSwarm {}\n\nUsage: riverswarm <command>\n\n  probe       Run a disposable Windows x64 hypervisor diagnostic\n  --version   Show the RiverSwarm version",
+        "RiverSwarm {}\n\nUsage: riverswarm <command>\n\n  vm --help   Create and run isolated development VMs\n  probe       Run a disposable Windows x64 hypervisor diagnostic\n  --version   Show the RiverSwarm version",
         env!("CARGO_PKG_VERSION")
     );
 }
 
 fn main() -> ExitCode {
-    let args = env::args_os()
+    let Ok(args) = env::args_os()
         .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
+        .map(|a| a.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        eprintln!("Command arguments must be Unicode.");
+        return ExitCode::FAILURE;
+    };
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
