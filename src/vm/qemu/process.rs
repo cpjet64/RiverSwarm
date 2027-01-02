@@ -103,6 +103,18 @@ impl Process {
 
     fn reap(&mut self) -> io::Result<()> {
         if self.child.try_wait()?.is_none() {
+            #[cfg(target_os = "macos")]
+            {
+                // Give the guardian time to kill and reap its own child.
+                self._control.cancel();
+                let deadline = Instant::now() + Duration::from_secs(8);
+                while Instant::now() < deadline {
+                    if self.child.try_wait()?.is_some() {
+                        return Ok(());
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
             self.child.kill()?;
             self.child.wait()?;
         }

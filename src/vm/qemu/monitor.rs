@@ -1,5 +1,6 @@
 //! Only the supervisor holds QMP. It uses private child stdio, never a
 //! network port. A guest's serial bytes cannot be parsed as monitor commands.
+use super::GuestEvent;
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -39,6 +40,7 @@ pub(super) struct Monitor {
     messages: Receiver<Message>,
     next: u32,
     shutdown: Option<&'static str>,
+    powerdown: Option<u32>,
 }
 
 impl Monitor {
@@ -62,6 +64,7 @@ impl Monitor {
             messages,
             next: 1,
             shutdown: None,
+            powerdown: None,
         };
         let hello = channel.next_reply(Instant::now() + STARTUP)?;
         if !hello["QMP"]["version"]["qemu"].is_object() {
@@ -139,12 +142,40 @@ impl Monitor {
         self.send("quit").map(|_| ())
     }
 
-    pub fn poll(&mut self, delay: Duration) -> Result<Option<&'static str>, String> {
+    pub fn request_shutdown(&mut self) -> Result<(), String> {
+        // ACPI is asynchronous. Keep accepting events and explicit force
+        // requests while the engine or guest delays its response.
+        if self.powerdown.is_none() {
+            self.powerdown = Some(self.send("system_powerdown")?);
+        }
+        Ok(())
+    }
+
+    fn shutdown_reply(&mut self, reply: &Value) -> Result<GuestEvent, String> {
+        let Some(id) = self.powerdown.take() else {
+            return Err("Unsolicited QMP response.".into());
+        };
+        if reply["id"] != id {
+            return Err("Mismatched QMP response to system_powerdown.".into());
+        }
+        if reply.get("return").is_some() {
+            return Ok(GuestEvent::Running);
+        }
+        let error = reply["error"]["desc"]
+            .as_str()
+            .unwrap_or("Unexpected response.");
+        Ok(GuestEvent::ShutdownRejected(format!(
+            "QEMU rejected system_powerdown: {error}"
+        )))
+    }
+
+    pub fn poll(&mut self, delay: Duration) -> Result<GuestEvent, String> {
         if self.shutdown.is_none() {
             match self.messages.recv_timeout(delay) {
                 Ok(msg) => {
-                    if !self.event(&msg?)? {
-                        return Err("Unsolicited QMP response.".into());
+                    let msg = msg?;
+                    if !self.event(&msg)? {
+                        return self.shutdown_reply(&msg);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -153,6 +184,8 @@ impl Monitor {
                 }
             }
         }
-        Ok(self.shutdown)
+        Ok(self
+            .shutdown
+            .map_or(GuestEvent::Running, GuestEvent::Shutdown))
     }
 }

@@ -134,7 +134,15 @@ pub(super) fn command(
     options: &RunOptions,
     accel: &str,
 ) -> Result<Command, String> {
+    #[cfg(not(target_os = "macos"))]
     let mut cmd = Command::new(program);
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        // The CLI's guardian owns the engine and reaps it on parent loss.
+        let mut owner = Command::new(env::current_exe().map_err(|e| e.to_string())?);
+        owner.arg("--qemu-guardian").env("RIVERSWARM_QEMU", program);
+        owner
+    };
     cmd.args([
         "-no-user-config",
         "-nodefaults",

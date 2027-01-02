@@ -4,14 +4,15 @@ use super::{Library, RunOptions, Vm, qemu};
 use std::{
     fs::File,
     path::Path,
-    sync::mpsc::Receiver,
+    sync::mpsc::{Receiver, SyncSender},
     time::{Duration, Instant},
 };
 
 #[derive(Debug)]
 pub struct ConsoleIo {
     pub input: Receiver<Vec<u8>>,
-    pub output: std::sync::mpsc::SyncSender<Vec<u8>>,
+    pub output: SyncSender<Vec<u8>>,
+    pub diagnostics: SyncSender<String>,
 }
 
 pub(super) struct Launch<'a> {
@@ -27,9 +28,16 @@ pub(super) trait Backend {
 }
 
 pub(super) trait Guest {
-    /// Report true only after a clean guest shutdown and successful engine exit.
-    fn exited(&mut self, delay: Duration) -> Result<bool, String>;
+    /// Report a shutdown only after a clean guest stop and successful engine exit.
+    fn poll(&mut self, delay: Duration) -> Result<GuestEvent, String>;
     fn shutdown(&mut self, force: bool) -> Result<(), String>;
+    fn report(&self, message: String);
+}
+
+pub(super) enum GuestEvent {
+    Running,
+    Shutdown(&'static str),
+    ShutdownRejected(String),
 }
 
 fn supervise(lib: &Library, id: &str, mut guest: impl Guest) -> Result<(), String> {
@@ -59,15 +67,17 @@ fn supervise(lib: &Library, id: &str, mut guest: impl Guest) -> Result<(), Strin
                 }
                 Err(e) if !warned => {
                     warned = true;
-                    eprintln!("VM control unavailable. Retrying. {e}");
+                    guest.report(format!("VM control unavailable. Retrying. {e}"));
                 }
                 Ok(_) => warned = false,
                 Err(_) => {}
             }
             next = Instant::now() + Duration::from_millis(150);
         }
-        if guest.exited(Duration::from_millis(12))? {
-            return Ok(());
+        match guest.poll(Duration::from_millis(12))? {
+            GuestEvent::Running => {}
+            GuestEvent::Shutdown(_) => return Ok(()),
+            GuestEvent::ShutdownRejected(reason) => rejected = Some(reason),
         }
     }
 }
@@ -108,14 +118,19 @@ pub fn run_console(
     id: &str,
     options: RunOptions,
     input: Receiver<Vec<u8>>,
-    output: std::sync::mpsc::SyncSender<Vec<u8>>,
+    output: SyncSender<Vec<u8>>,
+    diagnostics: SyncSender<String>,
 ) -> Result<(), String> {
     run_on(
         lib,
         id,
         options,
         qemu::Qemu {
-            input: Some(ConsoleIo { input, output }),
+            input: Some(ConsoleIo {
+                input,
+                output,
+                diagnostics,
+            }),
         },
     )
 }

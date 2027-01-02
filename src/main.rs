@@ -1,6 +1,9 @@
-use std::{env, process::ExitCode};
+use std::{env, io::Write, process::ExitCode};
 
 mod vm_cli;
+
+#[cfg(target_os = "macos")]
+mod macos_guard;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
@@ -10,6 +13,8 @@ fn run(args: &[String]) -> Result<(), String> {
         [] => help(),
         [arg] if arg == "--help" || arg == "-h" => help(),
         [arg, rest @ ..] if arg == "vm" => vm_cli::dispatch(rest)?,
+        #[cfg(target_os = "macos")]
+        [arg, rest @ ..] if arg == "--qemu-guardian" => macos_guard::run(rest)?,
         [arg] if arg == "--version" || arg == "-V" => {
             println!("RiverSwarm {}", env!("CARGO_PKG_VERSION"));
         }
@@ -39,13 +44,13 @@ fn main() -> ExitCode {
         .map(|a| a.into_string())
         .collect::<Result<Vec<_>, _>>()
     else {
-        eprintln!("Command arguments must be Unicode.");
+        let _ = writeln!(std::io::stderr(), "Command arguments must be Unicode.");
         return ExitCode::FAILURE;
     };
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("{message}");
+            let _ = writeln!(std::io::stderr(), "{message}");
             ExitCode::FAILURE
         }
     }

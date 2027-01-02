@@ -1,7 +1,7 @@
 use riverswarm::vm::{self, Acceleration, Config, Library, RunOptions};
 use std::{
     collections::HashSet,
-    io::{self, Read},
+    io::{self, Read, Write},
     sync::mpsc,
     thread,
 };
@@ -97,7 +97,6 @@ fn console(sender: mpsc::SyncSender<Vec<u8>>) {
 }
 
 fn forward_output(bytes: mpsc::Receiver<Vec<u8>>) -> io::Result<()> {
-    use std::io::Write;
     let mut stdout = io::stdout().lock();
     for chunk in bytes {
         stdout.write_all(&chunk)?;
@@ -122,13 +121,29 @@ fn attach_console(library: &mut Library, id: &str, media: RunOptions) -> Result<
             let _ = finished.send(forward_output(bytes));
         })
         .map_err(|e| format!("Cannot start console writer: {e}"))?;
-    let result = vm::run_console(library, id, media, input, output);
+    let (diagnostics, messages) = mpsc::sync_channel::<String>(16);
+    let (drained, closed) = mpsc::channel();
+    thread::Builder::new()
+        .name("console-diagnostics".into())
+        .spawn(move || {
+            for message in messages {
+                if writeln!(io::stderr(), "{message}").is_err() {
+                    break;
+                }
+            }
+            let _ = drained.send(());
+        })
+        .map_err(|e| format!("Cannot start diagnostics writer: {e}"))?;
+    let result = vm::run_console(library, id, media, input, output, diagnostics.clone());
     if !matches!(
         complete.recv_timeout(std::time::Duration::from_secs(1)),
         Ok(Ok(()))
     ) {
-        eprintln!("The guest console disconnected before all output was delivered.");
+        let _ = diagnostics
+            .try_send("The guest console disconnected before all output was delivered.".into());
     }
+    drop(diagnostics);
+    let _ = closed.recv_timeout(std::time::Duration::from_secs(1));
     result
 }
 

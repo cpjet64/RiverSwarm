@@ -5,7 +5,20 @@ use std::{
     process::{Child, Command},
 };
 
-pub(super) struct Control;
+pub(super) struct Control {
+    #[cfg(target_os = "macos")]
+    owner: UnixStream,
+    #[cfg(target_os = "macos")]
+    _guard: UnixStream,
+}
+
+#[cfg(target_os = "macos")]
+impl Control {
+    pub fn cancel(&self) {
+        let _ = self.owner.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 pub(super) type Stream = UnixStream;
 
 fn preserve(fd: i32) -> io::Result<()> {
@@ -21,6 +34,12 @@ pub(super) fn prepare(command: &mut Command, lease: &File) -> io::Result<Control
     let fd = lease.as_raw_fd();
     #[cfg(target_os = "linux")]
     let parent = std::process::id();
+    #[cfg(target_os = "macos")]
+    let (owner, guard) = UnixStream::pair()?;
+    #[cfg(target_os = "macos")]
+    let watch = guard.as_raw_fd();
+    #[cfg(target_os = "macos")]
+    command.arg(watch.to_string());
     // Only async-signal-safe operations in the forked process. Retaining the
     // lease also protects disks on hosts without a parent-death signal.
     unsafe {
@@ -34,10 +53,17 @@ pub(super) fn prepare(command: &mut Command, lease: &File) -> io::Result<Control
                     return Err(io::Error::from_raw_os_error(libc::ESRCH));
                 }
             }
+            #[cfg(target_os = "macos")]
+            preserve(watch)?;
             preserve(fd)
         });
     }
-    Ok(Control)
+    Ok(Control {
+        #[cfg(target_os = "macos")]
+        owner,
+        #[cfg(target_os = "macos")]
+        _guard: guard,
+    })
 }
 
 pub(super) struct Port {

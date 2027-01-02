@@ -1,9 +1,12 @@
 //! A standalone Cargo test executable also acts as an inert QMP peer for
 //! spawned CLI processes. No QEMU binary, hypervisor, or network is involved.
-use serde_json::{Value, json};
+#[path = "support/qmp_peer.rs"]
+mod peer;
+
+use serde_json::Value;
 use std::{
     env, fs,
-    io::{self, BufRead, Write},
+    io::{self, Read, Write},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -12,7 +15,7 @@ use tempfile::TempDir;
 
 fn main() {
     if env::var_os("RS_TEST_PEER").is_some() {
-        simulate();
+        peer::simulate();
         return;
     }
     let test = Cli::new();
@@ -20,8 +23,12 @@ fn main() {
     test.stop_and_contention(false);
     test.stop_and_contention(true);
     test.rejected_powerdown();
+    test.unanswered_powerdown();
     test.busy_library();
     test.abandoned_stdout();
+    test.abandoned_stderr();
+    test.serial_and_shutdown_proof();
+    test.manager_exit();
     test.failures();
     test.launch("normal", &[]).wait(true);
     assert_eq!(test.show()["state"], "stopped");
@@ -29,118 +36,21 @@ fn main() {
     println!("VM supervisor process, protocol, stop, media and failure checks passed");
 }
 
-fn send(value: Value) {
-    println!("{value}");
-    io::stdout().flush().unwrap();
-}
-
-#[cfg(windows)]
-fn serial(args: &[String]) -> impl Write {
-    let cfg = args.windows(2).find(|pair| pair[0] == "-chardev").unwrap();
-    let path = cfg[1]
-        .strip_prefix("socket,id=rsconsole,path=")
-        .unwrap()
-        .strip_suffix(",server=off")
-        .unwrap()
-        .replace(",,", ",");
-    uds_windows::UnixStream::connect(path).unwrap()
-}
-
-#[cfg(unix)]
-fn serial(args: &[String]) -> impl Write {
-    use std::os::fd::FromRawFd;
-    let cfg = args.windows(2).find(|pair| pair[0] == "-chardev").unwrap();
-    let fd: i32 = cfg[1]
-        .strip_prefix("socket,id=rsconsole,fd=")
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!(fd > 2);
-    // The caller intentionally inherits its socket-pair endpoint across exec.
-    // This fixture takes ownership exactly once.
-    unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) }
-}
-
-fn simulate() {
-    let mode = env::var("RS_TEST_MODE").unwrap();
-    assert_eq!(env::args().nth(1).as_deref(), Some("-no-user-config"));
-    let home = env::var_os("RIVERSWARM_HOME").unwrap();
-    let args = env::args().skip(1).collect::<Vec<_>>();
-    fs::write(
-        std::path::Path::new(&home).join("args.json"),
-        serde_json::to_vec(&args).unwrap(),
-    )
-    .unwrap();
-    if mode == "startup" {
-        eprintln!("accelerator unavailable");
-        std::process::exit(12);
-    }
-    if mode == "oversize" {
-        println!("{}", "1".repeat(200_000));
-        return;
-    }
-    let mut stream = (mode == "blocked").then(|| serial(&args));
-    send(json!({"QMP":{"version":{"qemu":{"major":11,"minor":0,"micro":0}}}}));
-    for line in io::stdin().lock().lines() {
-        let msg: Value = serde_json::from_str(&line.unwrap()).unwrap();
-        let id = &msg["id"];
-        let cmd = msg["execute"].as_str().unwrap();
-        match cmd {
-            "quit" => return,
-            "cont" if mode == "reject" => send(json!({"error":{"desc":"denied"},"id":id})),
-            "cont" if mode == "stale" => send(json!({"return":{},"id":0})),
-            "qmp_capabilities" | "cont" => send(json!({"return":{},"id":id})),
-            "system_powerdown" if mode == "no-acpi" => {
-                send(json!({"error":{"desc":"no ACPI"},"id":id}))
-            }
-            "system_powerdown" => {
-                send(json!({"event":"POWERDOWN"}));
-                send(json!({"return":{},"id":id}));
-                if mode == "acpi" {
-                    shutdown("guest-shutdown");
-                }
-            }
-            "query-status" => {
-                send(json!({"event":"RESUME"}));
-                send(json!({"return":{"status":"running","running":mode!="paused"},"id":id}));
-                match mode.as_str() {
-                    "blocked" => {
-                        stream
-                            .as_mut()
-                            .unwrap()
-                            .write_all(&vec![0x41; 4 * 1024 * 1024])
-                            .unwrap();
-                        fs::write(std::path::Path::new(&home).join("console-sent"), b"ok").unwrap();
-                    }
-                    "normal" => shutdown("guest-shutdown"),
-                    "death" => return,
-                    "bad-io" => send(json!({"event":"BLOCK_IO_ERROR"})),
-                    "error" => shutdown("host-error"),
-                    _ => {}
-                }
-            }
-            other => panic!("unexpected request {other}"),
-        }
-    }
-    panic!("lost parent");
-}
-
-fn shutdown(reason: &str) {
-    send(json!({"event":"SHUTDOWN","data":{"reason":reason}}));
-}
-
 struct Run(Child);
 
 impl Run {
-    fn wait(mut self, pass: bool) {
+    fn wait(mut self, pass: bool) -> String {
         let now = Instant::now();
         while self.0.try_wait().unwrap().is_none() {
             assert!(now.elapsed() < Duration::from_secs(15), "CLI did not stop");
             thread::sleep(Duration::from_millis(15));
         }
         let mut diagnostics = String::new();
-        io::Read::read_to_string(&mut self.0.stderr.take().unwrap(), &mut diagnostics).unwrap();
+        if let Some(mut pipe) = self.0.stderr.take() {
+            io::Read::read_to_string(&mut pipe, &mut diagnostics).unwrap();
+        }
         assert_eq!(self.0.wait().unwrap().success(), pass, "{diagnostics}");
+        diagnostics
     }
 }
 
@@ -269,6 +179,75 @@ impl Cli {
         self.wait_state("stopped");
     }
 
+    fn unanswered_powerdown(&self) {
+        let active = self.launch("no-reply", &[]);
+        self.wait_state("running");
+        self.call(&["stop", &self.id]);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !self.home.path().join("pending").is_file() {
+            assert!(Instant::now() < deadline, "No ACPI request was sent");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(self.show()["state"], "stopping");
+        self.call(&["stop", &self.id, "--force"]);
+        active.wait(true);
+        self.wait_state("stopped");
+    }
+
+    fn abandoned_stderr(&self) {
+        let mut active = Run(self
+            .command()
+            .current_dir(self.home.path())
+            .args(["run", &self.id])
+            .env("RS_TEST_MODE", "acpi")
+            .spawn()
+            .unwrap());
+        drop(active.0.stderr.take().unwrap());
+        self.wait_state("running");
+        self.call(&["stop", &self.id]);
+        active.wait(true);
+        self.wait_state("stopped");
+    }
+
+    fn serial_and_shutdown_proof(&self) {
+        for (mode, reason) in [("serial", "guest-shutdown"), ("reset", "guest-reset")] {
+            let mut active = Run(self
+                .command()
+                .current_dir(self.home.path())
+                .args(["run", &self.id])
+                .env("RS_TEST_MODE", mode)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap());
+            // Include non-text bytes and a QMP-looking record. Serial data
+            // must arrive byte for byte without reaching the monitor.
+            let challenge = *b"\x00\xff{\"event\":\"SHUTDOWN\"}\n012345678";
+            if mode == "serial" {
+                active
+                    .0
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(&challenge)
+                    .unwrap();
+            }
+            let mut output = active.0.stdout.take().unwrap();
+            let diagnostics = active.wait(true);
+            let mut received = Vec::new();
+            output.read_to_end(&mut received).unwrap();
+            if mode == "serial" {
+                assert_eq!(received, challenge.into_iter().rev().collect::<Vec<_>>());
+            } else {
+                assert!(received.is_empty());
+            }
+            assert_eq!(
+                diagnostics,
+                format!("RiverSwarm: accelerator=tcg\nRiverSwarm: shutdown={reason}\n")
+            );
+            self.wait_state("stopped");
+        }
+    }
+
     fn abandoned_stdout(&self) {
         let mut active = Run(self
             .command()
@@ -295,6 +274,40 @@ impl Cli {
         self.call(&["stop", &self.id, "--force"]);
         active.wait(true);
         self.wait_state("stopped");
+    }
+
+    fn manager_exit(&self) {
+        let mut manager = self.launch("ignore-eof", &[]);
+        self.wait_state("running");
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.home.path().join("peer-lock"))
+            .unwrap();
+        assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        manager.0.kill().unwrap();
+        manager.wait(false);
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(10) => {
+                    thread::sleep(Duration::from_millis(30));
+                }
+                result => panic!("Inert guest process did not release its lock: {result:?}"),
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "Guest outlived the manager"
+        );
+        self.wait_state("failed");
+        assert!(
+            self.show()["last_error"]
+                .as_str()
+                .unwrap()
+                .contains("unexpectedly")
+        );
     }
 
     fn busy_library(&self) {

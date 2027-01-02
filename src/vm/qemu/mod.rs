@@ -6,7 +6,7 @@ mod platform;
 mod process;
 mod serial;
 
-use super::runtime::{Backend, ConsoleIo, Guest, Launch};
+use super::runtime::{Backend, ConsoleIo, Guest, GuestEvent, Launch};
 use monitor::Monitor;
 use process::Process;
 use serial::Console;
@@ -40,8 +40,8 @@ impl Backend for Qemu {
         let (qmp, console) = process
             .initialize(port, self.input)
             .map_err(|e| process.failure(format!("QEMU ({accel}): {e}")))?;
-        if console.is_some() {
-            eprintln!("RiverSwarm: accelerator={accel}");
+        if let Some(port) = &console {
+            port.report(format!("RiverSwarm: accelerator={accel}"));
         }
         Ok(Session {
             process,
@@ -61,31 +61,38 @@ impl Session {
 }
 
 impl Guest for Session {
-    fn exited(&mut self, delay: Duration) -> Result<bool, String> {
+    fn report(&self, message: String) {
+        if let Some(console) = &self.console {
+            console.report(message);
+        }
+    }
+
+    fn poll(&mut self, delay: Duration) -> Result<GuestEvent, String> {
         if let Some(console) = &mut self.console
             && let Err(e) = console.pump()
         {
-            eprintln!("Guest console disconnected: {e}");
+            console.report(format!("Guest console disconnected: {e}"));
             self.console = None;
         }
-        let Some(reason) = self.qmp.poll(delay).map_err(|e| self.process.failure(e))? else {
-            return Ok(false);
+        let event = self.qmp.poll(delay).map_err(|e| self.process.failure(e))?;
+        let GuestEvent::Shutdown(reason) = event else {
+            return Ok(event);
         };
-        eprintln!("RiverSwarm: shutdown={reason}");
+        self.report(format!("RiverSwarm: shutdown={reason}"));
         if let Some(console) = &mut self.console {
             console
                 .output()
                 .map_err(|e| format!("Final serial read: {e}"))?;
         }
         self.quit()?;
-        Ok(true)
+        Ok(event)
     }
 
     fn shutdown(&mut self, force: bool) -> Result<(), String> {
         if force {
             self.quit()
         } else {
-            self.qmp.execute("system_powerdown").map(|_| ())
+            self.qmp.request_shutdown()
         }
     }
 }

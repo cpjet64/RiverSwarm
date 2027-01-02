@@ -37,6 +37,12 @@ impl Console {
         Ok(())
     }
 
+    pub fn report(&self, message: String) {
+        // A reader that exits or stops draining stderr has no authority to
+        // stall the VM control loop or panic the owner of a running guest.
+        let _ = self.io.diagnostics.try_send(message);
+    }
+
     pub fn output(&mut self) -> io::Result<()> {
         let mut buf = [0; 8192];
         // Bound work per turn. An abandoned output pipe must not disable
@@ -46,9 +52,7 @@ impl Console {
                 Ok(0) => break,
                 Ok(n) => {
                     if self.io.output.try_send(buf[..n].to_vec()).is_err() && !self.lost_output {
-                        eprintln!(
-                            "Guest console output was lost. The receiver is blocked or disconnected."
-                        );
+                        self.report("Guest console output was lost. The receiver is blocked or disconnected.".into());
                         self.lost_output = true;
                     }
                 }
