@@ -17,7 +17,12 @@ if os.name == "nt":
     import _winapi
     import native_desktop as ui
 
-    visible = ui.bind(ui._USER, "IsWindowVisible", wt.BOOL, wt.HWND)
+    is_visible = ui.bind(ui._USER, "IsWindowVisible", wt.BOOL, wt.HWND)
+    station = ui.bind(ui._USER, "GetProcessWindowStation", wt.HANDLE)
+    user_info = ui.bind(ui._USER, "GetUserObjectInformationW", wt.BOOL, wt.HANDLE, ct.c_int,
+                        ct.c_void_p, wt.DWORD, ct.c_void_p)
+    window_long = ui.bind(ui._USER, "GetWindowLongW", wt.LONG, wt.HWND, ct.c_int)
+    parent = ui.bind(ui._USER, "GetParent", wt.HWND, wt.HWND)
     enabled = ui.bind(ui._USER, "IsWindowEnabled", wt.BOOL, wt.HWND)
     post = ui.bind(ui._USER, "PostMessageW", wt.BOOL, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
     bounds = ui.bind(ui._USER, "GetWindowRect", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT))
@@ -31,6 +36,33 @@ BM_CLICK, WM_SETTEXT = 0x00F5, 0x000C
 LB_GETCOUNT, LB_GETCURSEL, LB_GETTEXT, LB_SETCURSEL = 0x018B, 0x0188, 0x0189, 0x0186
 CB_GETCOUNT, CB_SETCURSEL = 0x0146, 0x014E
 IDYES, IDNO = 6, 7
+
+
+def interactive_station():
+    # USEROBJECTFLAGS is two BOOLs and a DWORD. UOI_FLAGS = 1, WSF_VISIBLE = 1.
+    flags = (wt.DWORD * 3)()
+    ui.checked(user_info(ui.checked(station()), 1, ct.byref(flags), ct.sizeof(flags), None))
+    return bool(flags[2] & 1)
+
+
+def shown_by_application(hwnd):
+    # IsWindowVisible walks through the desktop itself. A CI service's
+    # station can never be displayed. Still require WS_VISIBLE on the
+    # control and every application parent up to its top-level window.
+    while hwnd:
+        style = window_long(hwnd, -16)  # GWL_STYLE
+        if not style & 0x10000000:
+            return False
+        if not style & 0x40000000:  # WS_CHILD
+            return True
+        hwnd = parent(hwnd)
+    return False
+
+
+def visible(hwnd):
+    if interactive_station():
+        return bool(is_visible(hwnd))
+    return shown_by_application(hwnd)
 
 
 def child(hwnd, control):
@@ -79,7 +111,13 @@ def check_layout(hwnd, controls):
 
 
 def open_library(app, version):
-    ui.until(lambda: (window := app.window()) and visible(window))
+    try:
+        ui.until(lambda: (window := app.window()) and visible(window))
+    except TimeoutError as error:
+        window = app.window()
+        style = window_long(window, -16) if window else 0
+        raise AssertionError(f"Window present={bool(window)}, style={style:#x}, "
+                             f"interactive station={interactive_station()}") from error
     hwnd, _, _ = check_window(ui, app, version, 17)
     require(visible(hwnd), "Desktop window was never shown on the private desktop")
     warning = ui.label(child(hwnd, 110))
@@ -356,6 +394,7 @@ def main():
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--version", required=True)
     args = parser.parse_args()
+    print(f"Private desktop on an interactive window station: {interactive_station()}")
     root = Path(__file__).resolve().parents[2]
     scratch = root / "target"
     scratch.mkdir(exist_ok=True)
