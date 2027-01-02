@@ -55,11 +55,14 @@ fn hold_after_parent_exit(home: &std::ffi::OsStr) -> fs::File {
 fn after_resume(mode: &str, home: &std::ffi::OsStr, stream: Option<&mut (impl Read + Write)>) {
     match mode {
         "blocked" => {
-            stream
-                .unwrap()
-                .write_all(&vec![0x41; 4 * 1024 * 1024])
-                .unwrap();
-            fs::write(std::path::Path::new(home).join("console-sent"), b"ok").unwrap();
+            let stream = stream.unwrap();
+            let root = std::path::Path::new(home);
+            let data = vec![0x41; 256 * 1024];
+            for chunk in 1..=16 {
+                stream.write_all(&data).unwrap();
+                fs::write(root.join("console-progress"), (chunk * 256).to_string()).unwrap();
+            }
+            fs::write(root.join("console-sent"), b"ok").unwrap();
         }
         "serial" => {
             serial_exchange(stream.unwrap());

@@ -74,6 +74,11 @@ impl Guest for Session {
             console.report(format!("Guest console disconnected: {e}"));
             self.console = None;
         }
+        #[cfg(unix)]
+        let delay = self
+            .console
+            .as_ref()
+            .map_or(delay, |port| port.wait_for_data(delay));
         let event = self.qmp.poll(delay).map_err(|e| self.process.failure(e))?;
         let GuestEvent::Shutdown(reason) = event else {
             return Ok(event);

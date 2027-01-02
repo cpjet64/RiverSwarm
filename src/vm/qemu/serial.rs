@@ -43,6 +43,30 @@ impl Console {
         let _ = self.io.diagnostics.try_send(message);
     }
 
+    #[cfg(unix)]
+    pub(super) fn wait_for_data(&self, timeout: std::time::Duration) -> std::time::Duration {
+        use std::os::fd::AsRawFd;
+        use std::time::Duration;
+
+        // A small socket buffer can fill between two consecutive reads. Wait
+        // on the socket instead of sleeping through a whole monitor tick each
+        // time. The supervisor still gets a turn after every bounded batch.
+        let mut socket = libc::pollfd {
+            fd: self.stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        // The stream is borrowed for the entire call and the array has one entry.
+        let ready = unsafe { libc::poll(&mut socket, 1, millis) };
+        if ready == 0 || (ready > 0 && socket.revents == libc::POLLIN) {
+            Duration::ZERO
+        } else {
+            // A hangup must not cause a busy loop while QMP reports the exit.
+            timeout
+        }
+    }
+
     pub fn output(&mut self) -> io::Result<()> {
         let mut buf = [0; 8192];
         // Bound work per turn. An abandoned output pipe must not disable

@@ -257,19 +257,29 @@ impl Cli {
             .spawn()
             .unwrap());
         let ready = self.home.path().join("console-sent");
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(15);
         while !ready.exists() {
             if active.0.try_wait().unwrap().is_some() {
                 let mut why = String::new();
                 io::Read::read_to_string(&mut active.0.stderr.take().unwrap(), &mut why).unwrap();
                 panic!("Console fixture failed: {why}");
             }
-            assert!(
-                Instant::now() < deadline,
-                "Console failed to drain the engine"
-            );
+            if Instant::now() >= deadline {
+                let state = self.show();
+                let sent = self.home.path().join("console-progress");
+                panic!(
+                    "Console stalled in {} after {} KiB",
+                    state["state"],
+                    fs::read_to_string(sent).unwrap_or_else(|_| "0".into())
+                );
+            }
             thread::sleep(Duration::from_millis(25));
         }
+        println!(
+            "Drained the 4 MiB blocked-reader fixture in {:?}",
+            start.elapsed()
+        );
         assert_eq!(self.show()["state"], "running");
         self.call(&["stop", &self.id, "--force"]);
         active.wait(true);
