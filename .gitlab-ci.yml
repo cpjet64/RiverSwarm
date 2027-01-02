@@ -51,6 +51,22 @@ macos-protected:
   extends: .protected
   tags: [macos-protected]
 
+.windows-source:
+  stage: verify
+  timeout: 30 minutes
+  variables:
+    GIT_STRATEGY: clone
+  script:
+    - '& .\ci\verify-windows-source.ps1'
+
+windows:
+  extends: [.ordinary, .windows-source]
+  tags: [windows-unprotected]
+
+windows-protected:
+  extends: [.protected, .windows-source]
+  tags: [windows-protected]
+
 .windows-release:
   tags: [windows-protected]
   dependencies: []

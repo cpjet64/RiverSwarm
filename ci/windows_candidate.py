@@ -75,7 +75,7 @@ def validate_metadata_commit(version, commit):
 
 
 def qualified_parent(client, parent):
-    for job in ("debian-protected", "macos-protected"):
+    for job in ("debian-protected", "macos-protected", "windows-protected"):
         query = urlencode({"job": job, "search_recent_successful_pipelines": "true"})
         url = f"{PROJECT}/jobs/artifacts/main/raw/verified-source.sha?{query}"
         if small_file(client, url).decode().strip() != parent:

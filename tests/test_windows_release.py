@@ -122,6 +122,11 @@ class WindowsReleaseTests(unittest.TestCase):
         self.api.open = lambda _method, url: Response((PARENT if "debian" in url else SHA).encode())
         with self.assertRaisesRegex(MirrorError, "macos-protected"):
             qualified_parent(self.api, PARENT)
+        self.api.open = lambda _method, url: Response((SHA if "windows" in url else PARENT).encode())
+        with self.assertRaisesRegex(MirrorError, "windows-protected"):
+            qualified_parent(self.api, PARENT)
+        self.api.open = lambda _method, _url: Response(PARENT.encode())
+        qualified_parent(self.api, PARENT)
 
     def test_signing_requires_exact_protected_main_metadata_commit(self):
         env = {"CI_PROJECT_ID": "337", "CI_PIPELINE_SOURCE": "push", "CI_COMMIT_REF_PROTECTED": "true",
