@@ -1,5 +1,11 @@
 # RiverSwarm changelog
 
+## [0.2.0-dev.1] - 2027-01-02
+
+Unreleased development build for disposable test environments only. Do not use it with live VMs, production workloads or valuable VM data.
+
+- Start the shared VM core for Windows, macOS and Linux. Each VM has a persistent identity, CPU, memory and disk limits, and an explicit choice of native acceleration or software emulation.
+
 ## [0.1.0] - 2027-01-01
 
 Windows development preview — for disposable test environments only. Do not use this release with live VMs, production workloads, or valuable VM data.
