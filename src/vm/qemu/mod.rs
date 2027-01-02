@@ -61,6 +61,10 @@ impl Session {
 }
 
 impl Guest for Session {
+    fn resume(&mut self) -> Result<(), String> {
+        self.qmp.resume()
+    }
+
     fn report(&self, message: String) {
         if let Some(console) = &self.console {
             console.report(message);

@@ -35,7 +35,13 @@ fn read_message(input: &mut impl BufRead) -> Message {
     serde_json::from_slice(&bytes).map_err(|e| format!("Invalid QMP message: {e}"))
 }
 
+enum Pending {
+    Resume(u32),
+    Status(u32),
+}
+
 pub(super) struct Monitor {
+    startup: Option<(Pending, Instant)>,
     input: ChildStdin,
     messages: Receiver<Message>,
     next: u32,
@@ -63,6 +69,7 @@ impl Monitor {
             input,
             messages,
             next: 1,
+            startup: None,
             shutdown: None,
             powerdown: None,
         };
@@ -70,7 +77,9 @@ impl Monitor {
         if !hello["QMP"]["version"]["qemu"].is_object() {
             return Err("Expected a QEMU control greeting.".into());
         }
-        channel.execute("qmp_capabilities")?;
+        let id = channel.send("qmp_capabilities")?;
+        let reply = channel.next_reply(Instant::now() + STARTUP)?;
+        Self::response("qmp_capabilities", id, reply)?;
         Ok(channel)
     }
 
@@ -123,9 +132,7 @@ impl Monitor {
         Ok(id)
     }
 
-    pub fn execute(&mut self, verb: &str) -> Message {
-        let id = self.send(verb)?;
-        let mut reply = self.next_reply(Instant::now() + STARTUP)?;
+    fn response(verb: &str, id: u32, mut reply: Value) -> Message {
         if reply["id"] != id {
             return Err(format!("Mismatched QMP response to {verb}."));
         }
@@ -136,6 +143,33 @@ impl Monitor {
             .get_mut("return")
             .map(Value::take)
             .ok_or_else(|| format!("Invalid response to {verb}."))
+    }
+
+    pub fn resume(&mut self) -> Result<(), String> {
+        let id = self.send("cont")?;
+        self.startup = Some((Pending::Resume(id), Instant::now() + STARTUP));
+        Ok(())
+    }
+
+    fn reply(&mut self, msg: Value) -> Result<GuestEvent, String> {
+        let Some((pending, _)) = self.startup.take() else {
+            return self.shutdown_reply(&msg);
+        };
+        match pending {
+            Pending::Resume(id) => {
+                Self::response("cont", id, msg)?;
+                let query = self.send("query-status")?;
+                self.startup = Some((Pending::Status(query), Instant::now() + STARTUP));
+                Ok(GuestEvent::Starting)
+            }
+            Pending::Status(id) => {
+                let status = Self::response("query-status", id, msg)?;
+                if status["running"] != true || status["status"] != "running" {
+                    return Err("QEMU did not enter the running state.".into());
+                }
+                Ok(GuestEvent::Running)
+            }
+        }
     }
 
     pub fn power_off(&mut self) -> Result<(), String> {
@@ -175,7 +209,7 @@ impl Monitor {
                 Ok(msg) => {
                     let msg = msg?;
                     if !self.event(&msg)? {
-                        return self.shutdown_reply(&msg);
+                        return self.reply(msg);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -184,8 +218,15 @@ impl Monitor {
                 }
             }
         }
-        Ok(self
-            .shutdown
-            .map_or(GuestEvent::Running, GuestEvent::Shutdown))
+        if let Some(reason) = self.shutdown {
+            return Ok(GuestEvent::Shutdown(reason));
+        }
+        if let Some((_, deadline)) = &self.startup {
+            if Instant::now() >= *deadline {
+                return Err("QEMU startup response timed out.".into());
+            }
+            return Ok(GuestEvent::Starting);
+        }
+        Ok(GuestEvent::Running)
     }
 }

@@ -54,7 +54,7 @@ After poweroff, start from disk. The same ID works after closing the shell or re
 - Creation defaults to 2 vCPUs, 1024 MiB RAM, 8192 MiB disk and native acceleration. Creation, list, show, stop and delete return JSON. Keep the 32-character ID even when a name contains spaces.
 - `vm run` keeps its owner in the foreground. `--window` selects GTK on Windows and Linux and Cocoa on macOS. Without it, the guest serial console uses stdin and stdout. Configure the guest for `ttyS0` or it may appear silent. Diagnostics go to stderr. Keep both outputs draining. A slow reader may lose console output.
 - For direct kernel boot, supply `--kernel FILE` and optionally `--initrd FILE` and `--append TEXT`. Omit all media arguments for a disk-only boot.
-- In a second shell using the same library, run `riverswarm vm stop ID` and check `riverswarm vm show ID` until the state is `stopped`. The request alone does not prove shutdown. An unanswered request leaves the guest running. Only `riverswarm vm stop ID --force` requests an immediate power cut.
+- In a second shell using the same library, run `riverswarm vm stop ID` and check `riverswarm vm show ID` until the state is `stopped`. A stop accepted before the guest CPUs are released cancels the launch. Once the guest starts, an ordinary stop requests ACPI shutdown. An unanswered request leaves the guest running. Only `riverswarm vm stop ID --force` requests an immediate power cut.
 - To remove an inactive, disposable test disk permanently, repeat its exact ID in `riverswarm vm delete ID --confirm ID`. Duplicate starts and deletion of an active disk are refused.
 
 ## Data and recovery

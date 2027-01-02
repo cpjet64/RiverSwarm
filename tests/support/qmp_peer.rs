@@ -77,6 +77,38 @@ fn after_resume(mode: &str, home: &std::ffi::OsStr, stream: Option<&mut (impl Re
     }
 }
 
+fn pause_start(home: &std::ffi::OsStr, mode: &str) {
+    let root = std::path::Path::new(home);
+    fs::write(root.join(format!("{mode}-ready")), b"paused").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !root.join(format!("{mode}-release")).is_file() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "startup was not released"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn handle_start(cmd: &str, mode: &str, home: &std::ffi::OsStr, id: &Value) {
+    let root = std::path::Path::new(home);
+    match (cmd, mode) {
+        ("cont", "reject") => send(json!({"error":{"desc":"denied"},"id":id})),
+        ("cont", "stale") => send(json!({"return":{},"id":0})),
+        ("cont", "stall-cont") => fs::write(root.join("stall-cont"), b"pending").unwrap(),
+        _ => {
+            if mode.starts_with("cancel-") {
+                if cmd == "qmp_capabilities" {
+                    pause_start(home, mode);
+                } else {
+                    fs::write(root.join("unexpected-resume"), b"cont").unwrap();
+                }
+            }
+            send(json!({"return":{},"id":id}));
+        }
+    }
+}
+
 pub(super) fn simulate() {
     let mode = env::var("RS_TEST_MODE").unwrap();
     assert_eq!(env::args().nth(1).as_deref(), Some("-no-user-config"));
@@ -95,6 +127,10 @@ pub(super) fn simulate() {
         println!("{}", "1".repeat(200_000));
         return;
     }
+    assert!(
+        args.iter().any(|arg| arg == "-S"),
+        "The guest must start paused"
+    );
     let held = (mode == "ignore-eof").then(|| hold_after_parent_exit(&home));
     let mut stream = args.iter().any(|s| s == "-chardev").then(|| serial(&args));
     send(json!({"QMP":{"version":{"qemu":{"major":11,"minor":0,"micro":0}}}}));
@@ -104,9 +140,24 @@ pub(super) fn simulate() {
         let cmd = msg["execute"].as_str().unwrap();
         match cmd {
             "quit" => return,
-            "cont" if mode == "reject" => send(json!({"error":{"desc":"denied"},"id":id})),
-            "cont" if mode == "stale" => send(json!({"return":{},"id":0})),
-            "qmp_capabilities" | "cont" => send(json!({"return":{},"id":id})),
+            "cont" | "qmp_capabilities" => handle_start(cmd, &mode, &home, id),
+            "query-status" if mode == "stall-status" => {
+                fs::write(std::path::Path::new(&home).join("stall-status"), b"pending").unwrap();
+            }
+            "query-status" if mode.starts_with("early-") => {
+                shutdown(if mode == "early-reset" {
+                    "guest-reset"
+                } else {
+                    "guest-shutdown"
+                });
+                send(json!({"return":{"status":"shutdown","running":false},"id":id}));
+            }
+            "system_powerdown" if mode == "late-acpi" => {
+                fs::write(std::path::Path::new(&home).join("late"), b"waiting").unwrap();
+                thread::sleep(Duration::from_secs(21));
+                send(json!({"return":{},"id":id}));
+                shutdown("guest-shutdown");
+            }
             "system_powerdown" if mode == "no-acpi" => {
                 send(json!({"error":{"desc":"no ACPI"},"id":id}))
             }
@@ -116,7 +167,7 @@ pub(super) fn simulate() {
             "system_powerdown" => {
                 send(json!({"event":"POWERDOWN"}));
                 send(json!({"return":{},"id":id}));
-                if mode == "acpi" {
+                if mode == "acpi" || mode.starts_with("cancel-") {
                     shutdown("guest-shutdown");
                 }
             }

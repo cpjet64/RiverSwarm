@@ -20,10 +20,14 @@ fn main() {
     }
     let test = Cli::new();
     test.media_and_clean_poweroff();
+    test.stop_before_resume();
+    test.early_shutdown();
+    test.force_during_resume();
     test.stop_and_contention(false);
     test.stop_and_contention(true);
     test.rejected_powerdown();
     test.unanswered_powerdown();
+    test.delayed_powerdown();
     test.busy_library();
     test.abandoned_stdout();
     test.abandoned_stderr();
@@ -143,6 +147,55 @@ impl Cli {
         }
     }
 
+    fn wait_marker(&self, marker: &str) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !self.home.path().join(marker).is_file() {
+            assert!(Instant::now() < deadline, "Missing peer marker {marker}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn stop_before_resume(&self) {
+        for mode in ["cancel-force", "cancel-graceful"] {
+            let manager = self.launch(mode, &[]);
+            self.wait_marker(&format!("{mode}-ready"));
+            assert_eq!(self.show()["state"], "starting");
+            if mode == "cancel-force" {
+                self.call(&["stop", &self.id, "--force"]);
+            } else {
+                self.call(&["stop", &self.id]);
+            }
+            assert_eq!(self.show()["state"], "stopping");
+            fs::write(self.home.path().join(format!("{mode}-release")), b"go").unwrap();
+            manager.wait(true);
+            assert!(
+                !self.home.path().join("unexpected-resume").exists(),
+                "A cancelled launch still ran guest code"
+            );
+            assert_eq!(self.show()["state"], "stopped");
+        }
+    }
+
+    fn early_shutdown(&self) {
+        for mode in ["early-shutdown", "early-reset"] {
+            self.launch(mode, &[]).wait(true);
+            let vm = self.show();
+            assert_eq!(vm["state"], "stopped");
+            assert!(vm["last_error"].is_null());
+        }
+    }
+
+    fn force_during_resume(&self) {
+        for mode in ["stall-cont", "stall-status"] {
+            let manager = self.launch(mode, &[]);
+            self.wait_marker(mode);
+            assert_eq!(self.show()["state"], "starting");
+            self.call(&["stop", &self.id, "--force"]);
+            manager.wait(true);
+            assert_eq!(self.show()["state"], "stopped");
+        }
+    }
+
     fn stop_and_contention(&self, force: bool) {
         let active = self.launch(if force { "ignore" } else { "acpi" }, &[]);
         self.wait_state("running");
@@ -179,15 +232,25 @@ impl Cli {
         self.wait_state("stopped");
     }
 
+    fn delayed_powerdown(&self) {
+        let active = self.launch("late-acpi", &[]);
+        self.wait_state("running");
+        self.call(&["stop", &self.id]);
+        self.wait_marker("late");
+        // Cross the old synchronous 20-second deadline. A late reply must
+        // still allow the guest to finish its own clean shutdown.
+        thread::sleep(Duration::from_secs(21));
+        active.wait(true);
+        let vm = self.show();
+        assert_eq!(vm["state"], "stopped");
+        assert!(vm["last_error"].is_null());
+    }
+
     fn unanswered_powerdown(&self) {
         let active = self.launch("no-reply", &[]);
         self.wait_state("running");
         self.call(&["stop", &self.id]);
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while !self.home.path().join("pending").is_file() {
-            assert!(Instant::now() < deadline, "No ACPI request was sent");
-            thread::sleep(Duration::from_millis(20));
-        }
+        self.wait_marker("pending");
         assert_eq!(self.show()["state"], "stopping");
         self.call(&["stop", &self.id, "--force"]);
         active.wait(true);

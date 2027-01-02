@@ -28,6 +28,8 @@ pub(super) trait Backend {
 }
 
 pub(super) trait Guest {
+    /// Send the resume request to the paused engine without waiting for a reply.
+    fn resume(&mut self) -> Result<(), String>;
     /// Report a shutdown only after a clean guest stop and successful engine exit.
     fn poll(&mut self, delay: Duration) -> Result<GuestEvent, String>;
     fn shutdown(&mut self, force: bool) -> Result<(), String>;
@@ -35,12 +37,19 @@ pub(super) trait Guest {
 }
 
 pub(super) enum GuestEvent {
+    Starting,
     Running,
     Shutdown(&'static str),
     ShutdownRejected(String),
 }
 
 fn supervise(lib: &Library, id: &str, mut guest: impl Guest) -> Result<(), String> {
+    if !lib.resume_unless_stopped(id, || guest.resume())? {
+        // The engine is paused before its first instruction. Cancel the
+        // launch without booting a guest merely to ask it to power down.
+        return guest.shutdown(true);
+    }
+    let mut running = false;
     let mut next = Instant::now();
     let mut sent = false;
     let mut announced = false;
@@ -50,7 +59,7 @@ fn supervise(lib: &Library, id: &str, mut guest: impl Guest) -> Result<(), Strin
         if Instant::now() >= next {
             // A busy metadata store cannot be allowed to cut power to a VM.
             // Retain the process and its lease while retrying status changes.
-            if !announced {
+            if running && !announced {
                 announced = lib.running(id).is_ok();
             }
             if let Some(reason) = rejected.as_deref()
@@ -61,7 +70,7 @@ fn supervise(lib: &Library, id: &str, mut guest: impl Guest) -> Result<(), Strin
             }
             match lib.request(id) {
                 Ok(2) => return guest.shutdown(true),
-                Ok(1) if !sent => {
+                Ok(1) if running && !sent => {
                     sent = true;
                     rejected = guest.shutdown(false).err();
                 }
@@ -75,7 +84,11 @@ fn supervise(lib: &Library, id: &str, mut guest: impl Guest) -> Result<(), Strin
             next = Instant::now() + Duration::from_millis(150);
         }
         match guest.poll(Duration::from_millis(12))? {
-            GuestEvent::Running => {}
+            GuestEvent::Running if !running => {
+                running = true;
+                next = Instant::now();
+            }
+            GuestEvent::Starting | GuestEvent::Running => {}
             GuestEvent::Shutdown(_) => return Ok(()),
             GuestEvent::ShutdownRejected(reason) => rejected = Some(reason),
         }

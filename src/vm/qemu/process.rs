@@ -71,15 +71,10 @@ impl Process {
             }
             None => None,
         };
-        let mut qmp = Monitor::connect(
+        let qmp = Monitor::connect(
             self.child.stdin.take().expect("piped QEMU stdin"),
             self.child.stdout.take().expect("piped QEMU stdout"),
         )?;
-        qmp.execute("cont")?;
-        let status = qmp.execute("query-status")?;
-        if status["running"] != true || status["status"] != "running" {
-            return Err("QEMU did not enter the running state.".into());
-        }
         Ok((qmp, console))
     }
 

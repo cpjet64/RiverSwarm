@@ -226,6 +226,21 @@ impl Library {
         Ok((vm, disk.path(), lease))
     }
 
+    pub(super) fn resume_unless_stopped(
+        &self,
+        id: &str,
+        resume: impl FnOnce() -> Result<(), String>,
+    ) -> Result<bool, String> {
+        // Serialize the last stop check and the small resume write with stop().
+        // Never wait for an engine reply under the SQLite writer lock.
+        let _guard = transaction(&self.conn)?;
+        if self.request(id)? != 0 {
+            return Ok(false);
+        }
+        resume()?;
+        Ok(true)
+    }
+
     pub(super) fn running(&self, id: &str) -> Result<(), String> {
         self.conn
             .execute(
