@@ -194,6 +194,7 @@ def start(executable, profile, desktop, job, arguments):
     settings.update({key: str(profile / key.lower()) for key in (
         "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "USERPROFILE",
     )})
+    settings["RIVERSWARM_HOME"] = str(profile / "guests")
     for key in ("LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "USERPROFILE"):
         os.makedirs(settings[key], exist_ok=True)
     command = ct.create_unicode_buffer(subprocess.list2cmdline([str(executable), *arguments]))

@@ -1,9 +1,13 @@
-use std::{io, ptr};
+use std::{io, ptr, sync::OnceLock};
 
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND},
-    Graphics::Gdi::{CreateFontW, DEFAULT_CHARSET, DeleteObject, HFONT},
-    UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::EnableWindow, WindowsAndMessaging::*},
+    Foundation::{HINSTANCE, HWND, RECT},
+    Graphics::Gdi::{ANTIALIASED_QUALITY, CreateFontW, DEFAULT_CHARSET, DeleteObject, HFONT},
+    UI::{
+        HiDpi::GetDpiForSystem,
+        Input::KeyboardAndMouse::{EnableWindow, SetFocus},
+        WindowsAndMessaging::*,
+    },
 };
 
 use super::{settings::Policy, wide};
@@ -17,18 +21,49 @@ pub const NOTES: i32 = 106;
 pub const UPDATE: i32 = 107;
 pub const DEFER: i32 = 108;
 const TITLE: i32 = 109;
-pub const WIDTH: i32 = 548;
-pub const HEIGHT: i32 = 423;
+const WARNING: i32 = 110;
+pub const WIDTH: i32 = 780;
+pub const HEIGHT: i32 = 488;
+const SS_ETCHEDHORZ: u32 = 16;
+const SS_ETCHEDVERT: u32 = 17;
+
+fn work_area() -> Option<RECT> {
+    let mut area = RECT::default();
+    let bounds = ptr::addr_of_mut!(area).cast();
+    (unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, bounds, 0) } != 0).then_some(area)
+}
+
+pub(super) fn center(width: i32, height: i32) -> (i32, i32) {
+    match work_area() {
+        Some(area) => (
+            area.left + (area.right - area.left - width).max(0) / 2,
+            area.top + (area.bottom - area.top - height).max(0) / 2,
+        ),
+        None => (CW_USEDEFAULT, CW_USEDEFAULT),
+    }
+}
 
 pub fn scale(n: i32) -> i32 {
-    let dpi = unsafe { GetDpiForSystem() };
-    (n * dpi.max(96) as i32 + 48) / 96
+    static DPI: OnceLock<i32> = OnceLock::new();
+    let dpi = DPI.get_or_init(|| {
+        let system = unsafe { GetDpiForSystem() }.max(96) as i32;
+        let Some(area) = work_area() else {
+            return system;
+        };
+        // Leave the non-client frame and caption on screen on small hosts.
+        let horizontal = (area.right - area.left) * 96 / (WIDTH + 20);
+        let vertical = (area.bottom - area.top) * 96 / (HEIGHT + 48);
+        system.min(horizontal).min(vertical).max(96)
+    });
+    (n * dpi + 48) / 96
 }
 
 pub struct Controls {
     pub window: HWND,
+    instance: HINSTANCE,
     normal: HFONT,
     heading: HFONT,
+    emphasis: HFONT,
 }
 
 impl Drop for Controls {
@@ -36,6 +71,7 @@ impl Drop for Controls {
         unsafe {
             DeleteObject(self.normal);
             DeleteObject(self.heading);
+            DeleteObject(self.emphasis);
         }
     }
 }
@@ -54,7 +90,7 @@ fn ui_font(height: i32, weight: i32) -> HFONT {
             DEFAULT_CHARSET as u32,
             0,
             0,
-            0,
+            ANTIALIASED_QUALITY.into(),
             0,
             wide("Segoe UI").as_ptr(),
         )
@@ -65,84 +101,128 @@ impl Controls {
     pub fn new(window: HWND, instance: HINSTANCE) -> Result<Self, String> {
         let controls = Self {
             window,
+            instance,
             normal: ui_font(15, 400),
-            heading: ui_font(23, 600),
+            heading: ui_font(22, 600),
+            emphasis: ui_font(15, 600),
         };
-        if controls.normal.is_null() || controls.heading.is_null() {
+        if [controls.normal, controls.heading, controls.emphasis]
+            .iter()
+            .any(|f| f.is_null())
+        {
             return Err(io::Error::last_os_error().to_string());
         }
-        controls.create_children(instance)?;
+        controls.layout()?;
         controls.offer(false);
         Ok(controls)
     }
 
-    fn create_children(&self, instance: HINSTANCE) -> Result<(), String> {
-        let tb = WS_TABSTOP;
-        let edit = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL | tb;
-        let fields = [
-            (TITLE, "STATIC", "Software updates", 0, 22, 16, 500, 34),
-            (
-                AUTO,
-                "BUTTON",
-                "Check automatically",
-                BS_AUTOCHECKBOX as u32 | tb,
-                22,
-                60,
-                205,
-                28,
-            ),
-            (0, "STATIC", "Interval (minutes)", 0, 22, 96, 148, 24),
-            (
-                INTERVAL,
-                "EDIT",
-                "",
-                ES_NUMBER as u32 | WS_BORDER | tb,
-                179,
-                93,
-                97,
-                27,
-            ),
-            (SAVE, "BUTTON", "Save settings", tb, 294, 91, 111, 31),
-            (CHECK, "BUTTON", "Check now", tb, 416, 91, 110, 31),
-            (STATUS, "STATIC", "", 0, 22, 144, 504, 47),
-            (0, "STATIC", "Release notes", 0, 22, 198, 504, 22),
-            (NOTES, "EDIT", "", edit | WS_BORDER, 22, 223, 504, 129),
-            (UPDATE, "BUTTON", "Update", tb, 308, 372, 102, 32),
-            (DEFER, "BUTTON", "Defer", tb, 422, 372, 104, 32),
-        ];
-        for (id, class, label, style, x, y, w, h) in fields {
-            let hwnd = unsafe {
-                CreateWindowExW(
-                    0,
-                    wide(class).as_ptr(),
-                    wide(label).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | style,
-                    scale(x),
-                    scale(y),
-                    scale(w),
-                    scale(h),
-                    self.window,
-                    id as isize as HMENU,
-                    instance,
-                    ptr::null(),
-                )
-            };
-            if hwnd.is_null() {
-                return Err(io::Error::last_os_error().to_string());
-            }
-            let chosen = if id == TITLE {
-                self.heading
-            } else {
-                self.normal
-            };
-            unsafe {
-                SendMessageW(hwnd, WM_SETFONT, chosen as usize, 0);
-            }
+    fn layout(&self) -> Result<(), String> {
+        self.label(WARNING, "Development preview", [20, 14, 181, 24])?;
+        self.font(WARNING, self.emphasis);
+        self.label(
+            0,
+            "For disposable VMs only. Do not run live workloads or store valuable data.",
+            [210, 14, 550, 24],
+        )?;
+        self.add(0, "STATIC", "", SS_ETCHEDHORZ, [20, 46, 740, 2])?;
+        self.add(0, "STATIC", "", SS_ETCHEDVERT, [452, 65, 2, 403])?;
+        self.vm_layout()?;
+        self.heading(TITLE, "Software updates", [474, 62, 286, 34])?;
+        self.add(
+            AUTO,
+            "BUTTON",
+            "Check automatically",
+            BS_AUTOCHECKBOX as u32 | WS_GROUP | WS_TABSTOP,
+            [474, 103, 286, 28],
+        )?;
+        self.label(0, "Interval (minutes)", [474, 145, 168, 24])?;
+        self.input(INTERVAL, ES_NUMBER as u32, [648, 142, 112, 27])?;
+        self.button(SAVE, "Save settings", [474, 181, 138, 31])?;
+        self.button(CHECK, "Check now", [622, 181, 138, 31])?;
+        self.output(STATUS, [474, 225, 286, 65])?;
+        self.label(0, "Release notes", [474, 303, 286, 23])?;
+        self.output(NOTES, [474, 328, 286, 96])?;
+        self.button(UPDATE, "Update", [474, 437, 138, 31])?;
+        self.button(DEFER, "Defer", [622, 437, 138, 31])
+    }
+
+    pub(super) fn add(
+        &self,
+        id: i32,
+        class: &str,
+        label: &str,
+        style: u32,
+        [x, y, w, h]: [i32; 4],
+    ) -> Result<(), String> {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                wide(class).as_ptr(),
+                wide(label).as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                scale(x),
+                scale(y),
+                scale(w),
+                scale(h),
+                self.window,
+                id as isize as HMENU,
+                self.instance,
+                ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error().to_string());
+        }
+        unsafe {
+            SendMessageW(hwnd, WM_SETFONT, self.normal as usize, 0);
         }
         Ok(())
     }
 
-    fn item(&self, id: i32) -> HWND {
+    fn font(&self, id: i32, font: HFONT) {
+        unsafe {
+            SendMessageW(self.item(id), WM_SETFONT, font as usize, 0);
+        }
+    }
+
+    pub(super) fn label(&self, id: i32, text: &str, area: [i32; 4]) -> Result<(), String> {
+        self.add(id, "STATIC", text, 0, area)
+    }
+
+    pub(super) fn heading(&self, id: i32, text: &str, area: [i32; 4]) -> Result<(), String> {
+        self.label(id, text, area)?;
+        self.font(id, self.heading);
+        Ok(())
+    }
+
+    pub(super) fn button(&self, id: i32, text: &str, area: [i32; 4]) -> Result<(), String> {
+        self.add(id, "BUTTON", text, WS_TABSTOP, area)
+    }
+
+    pub(super) fn input(&self, id: i32, style: u32, area: [i32; 4]) -> Result<(), String> {
+        let flags = WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32 | style;
+        self.add(id, "EDIT", "", flags, area)
+    }
+
+    pub(super) fn output(&self, id: i32, area: [i32; 4]) -> Result<(), String> {
+        let style = (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32;
+        self.add(
+            id,
+            "EDIT",
+            "",
+            WS_TABSTOP | WS_BORDER | WS_VSCROLL | style,
+            area,
+        )
+    }
+
+    pub(super) fn focus(&self, id: i32) {
+        unsafe {
+            SetFocus(self.item(id));
+        }
+    }
+
+    pub(super) fn item(&self, id: i32) -> HWND {
         unsafe { GetDlgItem(self.window, id) }
     }
 

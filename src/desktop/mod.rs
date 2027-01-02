@@ -4,9 +4,12 @@ use windows_sys::Win32::{
     Foundation::{
         ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
     },
-    Graphics::Gdi::COLOR_WINDOW,
+    Graphics::Gdi::{
+        COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, GetSysColorBrush, HDC, SetBkColor,
+        SetTextColor,
+    },
     System::LibraryLoader::GetModuleHandleW,
-    UI::WindowsAndMessaging::*,
+    UI::{Input::KeyboardAndMouse::SetFocus, WindowsAndMessaging::*},
 };
 
 mod app;
@@ -15,8 +18,10 @@ mod controls;
 mod diagnostic;
 #[path = "../update/handoff/stage.rs"]
 mod handoff;
+mod manager;
 mod session;
 mod settings;
+mod vm_controls;
 use riverswarm::update_trust as trust;
 mod worker;
 
@@ -84,14 +89,15 @@ impl Window {
         if unsafe { AdjustWindowRectEx(&mut rect, style, 0, WS_EX_CONTROLPARENT) } == 0 {
             return Err(io::Error::last_os_error().to_string());
         }
+        let (x, y) = controls::center(rect.right - rect.left, rect.bottom - rect.top);
         let h = unsafe {
             CreateWindowExW(
                 WS_EX_CONTROLPARENT,
                 wide(CLASS).as_ptr(),
                 wide(TITLE).as_ptr(),
                 style,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
                 rect.right - rect.left,
                 rect.bottom - rect.top,
                 ptr::null_mut(),
@@ -118,6 +124,14 @@ impl Drop for Window {
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_CTLCOLORSTATIC {
+        // Match static labels and read-only text to the user's system color scheme.
+        unsafe {
+            SetBkColor(w as HDC, GetSysColor(COLOR_WINDOW));
+            SetTextColor(w as HDC, GetSysColor(COLOR_WINDOWTEXT));
+            return GetSysColorBrush(COLOR_WINDOW) as isize;
+        }
+    }
     if msg == WM_DESTROY {
         unsafe {
             KillTimer(h, TIMER);
@@ -130,13 +144,32 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             SetWindowLongPtrW(h, GWLP_USERDATA, 0);
         }
     }
+    if msg == WM_CLOSE || msg == WM_QUERYENDSESSION {
+        let data = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as *const RefCell<App>;
+        if !data.is_null()
+            && !unsafe { &*data }
+                .try_borrow()
+                .is_ok_and(|app| app.can_close())
+        {
+            return 0;
+        }
+    }
     if msg == WM_COMMAND || (msg == WM_TIMER && w == TIMER) {
         let data = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as *const RefCell<App>;
         if !data.is_null() {
             // Child controls may notify this window synchronously while being updated.
             if let Ok(mut app) = unsafe { &*data }.try_borrow_mut() {
-                if msg == WM_COMMAND && w >> 16 == BN_CLICKED as usize {
-                    app.command((w & 0xffff) as i32, Moment::now());
+                let id = (w & 0xffff) as i32;
+                let event = (w >> 16) as u32;
+                if msg == WM_COMMAND
+                    && (event == BN_CLICKED || (id == vm_controls::LIST && event == LBN_SELCHANGE))
+                {
+                    let action = if id == IDCANCEL {
+                        vm_controls::CANCEL
+                    } else {
+                        id
+                    };
+                    app.command(action, Moment::now());
                 } else if msg == WM_TIMER && app.tick(Moment::now()) {
                     unsafe {
                         PostMessageW(h, WM_CLOSE, 0, 0);
@@ -209,6 +242,7 @@ pub fn run() -> Result<(), String> {
         Box::new(worker),
         Moment::now(),
     )));
+    app.borrow_mut().open_library();
     // The box outlives message dispatch. Clear the pointer before dropping it.
     unsafe {
         SetWindowLongPtrW(
@@ -225,6 +259,7 @@ pub fn run() -> Result<(), String> {
     }
     unsafe {
         ShowWindow(window.0, SW_SHOWNORMAL);
+        SetFocus(GetNextDlgTabItem(window.0, ptr::null_mut(), 0));
     }
     let result = messages(window.0);
     unsafe {
