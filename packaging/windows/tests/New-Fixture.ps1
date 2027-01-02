@@ -60,8 +60,7 @@ foreach ($scopeName in 'user','system') {
 foreach ($item in @(@('previous',$PreviousSetup,$previous),@('target',$TargetSetup,$target))) {
     $dir = [IO.Directory]::CreateDirectory((Join-Path $work ('downloads\'+$item[0]))).FullName
     $copy = Join-Path $dir 'riverswarm-setup.exe'
-    [IO.File]::Copy((Get-Item -LiteralPath $item[1]).FullName,$copy)
-    if ((Get-FileHash -LiteralPath $copy).Hash -ine $item[2].setup_sha256) { throw 'Disposable download copy mismatch.' }
+    Copy-LifecycleDownload $item[1] $copy $item[2].setup_sha256
     Write-Output "$($item[0]) setup: $copy"
 }
 Write-RunJson (Join-Path $work 'fixture.json') ([ordered]@{ format=1; scope=$Scope; owner=$sid

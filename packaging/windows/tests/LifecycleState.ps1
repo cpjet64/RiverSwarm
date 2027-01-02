@@ -59,6 +59,17 @@ function Assert-PlainLocation([string]$Path) {
     }
 }
 
+function Copy-LifecycleDownload([string]$Source, [string]$Destination, [string]$ExpectedHash) {
+    Assert-PlainLocation $Source
+    Assert-PlainLocation $Destination
+    $copy = (Get-Item -LiteralPath $Source).CopyTo($Destination)
+    # CopyTo inherits ReadOnly. Offline repair must be able to discard its own copy.
+    if ($copy.IsReadOnly) { $copy.IsReadOnly = $false }
+    if ((Get-FileHash -LiteralPath $Destination).Hash -ine $ExpectedHash) {
+        throw 'Disposable download copy mismatch.'
+    }
+}
+
 function Get-ListedFiles([string]$Root) {
     if (!(Test-Path -LiteralPath $Root)) { return }
     Assert-PlainLocation $Root

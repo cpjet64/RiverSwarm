@@ -16,6 +16,29 @@ function Assert-Rejected([scriptblock]$Check, [string]$Message) {
     throw "Expected rejection matching $Message"
 }
 
+function Test-ReadOnlyDownload {
+    . (Join-Path $PSScriptRoot 'LifecycleState.ps1')
+    $source = Join-Path $work 'immutable.bin'
+    $download = Join-Path $work 'download.bin'
+    [IO.File]::WriteAllBytes($source, [byte[]](1,2,3))
+    $digest = (Get-FileHash -LiteralPath $source).Hash
+    try {
+        (Get-Item -LiteralPath $source).IsReadOnly = $true
+        Copy-LifecycleDownload $source $download $digest
+        if ((Get-FileHash -LiteralPath $download).Hash -ne $digest) { throw 'Download bytes changed.' }
+        [IO.File]::Delete($download)
+        if (Test-Path -LiteralPath $download) { throw 'The offline repair test cannot remove its copy.' }
+        Assert-Rejected { Copy-LifecycleDownload $source $download ('0' * 64) } 'copy mismatch'
+        if (!(Get-Item -LiteralPath $source).IsReadOnly -or (Get-FileHash -LiteralPath $source).Hash -ne $digest) {
+            throw 'Fixture preparation modified the original input.'
+        }
+    } finally {
+        foreach ($path in $source,$download) {
+            if (Test-Path -LiteralPath $path) { (Get-Item -LiteralPath $path).IsReadOnly = $false }
+        }
+    }
+}
+
 function Write-FixtureCatalog([string]$Directory, [string]$Kind) {
     $member = [IO.Directory]::CreateDirectory((Join-Path $work "$Kind-member")).FullName
     [IO.File]::Copy((Join-Path $Directory $manifestName), (Join-Path $member "$manifestName.bin"))
@@ -41,6 +64,7 @@ function Test-ZipTampering($Verify, [string]$PackagingTest) {
 
 $retain = $false
 try {
+    Test-ReadOnlyDownload
     Assert-ReleaseVersion '18446744073709551615.256.65536-rc.1'
     Assert-Rejected { Assert-ReleaseVersion '18446744073709551616.0.0' } 'uint64'
     Assert-Rejected { Assert-ReleaseVersion '1.0.0-01' } 'Noncanonical'
