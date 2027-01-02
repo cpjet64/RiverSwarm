@@ -154,14 +154,37 @@ pub(super) fn command(
     if matches!(accel, "kvm" | "hvf") {
         cmd.args(["-cpu", "host"]);
     }
-    let display = if options.window {
-        "gtk,window-close=off"
-    } else {
-        "none"
+    let display = match (options.window, env::consts::OS) {
+        (false, _) => "none",
+        (true, "macos") => "cocoa",
+        (true, _) => "gtk,window-close=off",
     };
     cmd.args(["-display", display]);
     // Use a generated identifier. User-provided names cannot add options.
     cmd.arg("-name").arg(format!("RiverSwarm-{}", &vm.id[..8]));
     boot(&mut cmd, disk, options)?;
     Ok(cmd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_host_has_explicit_native_and_emulated_paths() {
+        for (os, expected) in [("windows", "whpx"), ("macos", "hvf"), ("linux", "kvm")] {
+            assert_eq!(
+                accelerator(Acceleration::Native, os, "x86_64").unwrap(),
+                expected
+            );
+            assert!(accelerator(Acceleration::Native, os, "aarch64").is_err());
+            for arch in ["x86_64", "aarch64"] {
+                assert_eq!(
+                    accelerator(Acceleration::Software, os, arch).unwrap(),
+                    "tcg"
+                );
+            }
+        }
+        assert!(accelerator(Acceleration::Native, "unknown", "x86_64").is_err());
+    }
 }

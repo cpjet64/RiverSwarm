@@ -46,7 +46,7 @@ pub(super) struct Port {
 }
 
 impl Port {
-    pub fn configure(command: &mut Command) -> Result<Self, String> {
+    pub fn configure(command: &mut Command, _disk: &std::path::Path) -> Result<Self, String> {
         let (relay, guest) = UnixStream::pair().map_err(|e| format!("Serial socket pair: {e}"))?;
         let fd = guest.as_raw_fd();
         command

@@ -38,7 +38,7 @@ pub(super) struct Monitor {
     input: ChildStdin,
     messages: Receiver<Message>,
     next: u32,
-    shutdown: bool,
+    shutdown: Option<&'static str>,
 }
 
 impl Monitor {
@@ -61,7 +61,7 @@ impl Monitor {
             input,
             messages,
             next: 1,
-            shutdown: false,
+            shutdown: None,
         };
         let hello = channel.next_reply(Instant::now() + STARTUP)?;
         if !hello["QMP"]["version"]["qemu"].is_object() {
@@ -84,7 +84,11 @@ impl Monitor {
                 if !matches!(cause, "guest-shutdown" | "guest-reset") {
                     return Err(format!("Unexpected QEMU shutdown: {cause}"));
                 }
-                self.shutdown = true;
+                self.shutdown = Some(if cause == "guest-shutdown" {
+                    "guest-shutdown"
+                } else {
+                    "guest-reset"
+                });
             }
             "GUEST_PANICKED" | "BLOCK_IO_ERROR" | "WATCHDOG" | "MEMORY_FAILURE" => {
                 return Err(format!("Guest failure reported by QEMU: {event}"));
@@ -135,8 +139,8 @@ impl Monitor {
         self.send("quit").map(|_| ())
     }
 
-    pub fn poll(&mut self, delay: Duration) -> Result<bool, String> {
-        if !self.shutdown {
+    pub fn poll(&mut self, delay: Duration) -> Result<Option<&'static str>, String> {
+        if self.shutdown.is_none() {
             match self.messages.recv_timeout(delay) {
                 Ok(msg) => {
                     if !self.event(&msg?)? {

@@ -23,6 +23,7 @@ CREATE TABLE machines(
     accel TEXT NOT NULL CHECK(accel IN ('native','software')),
     state TEXT NOT NULL CHECK(state IN ('stopped','starting','running','stopping','failed')),
     stop INTEGER NOT NULL DEFAULT 0 CHECK(stop BETWEEN 0 AND 2),
+    removing INTEGER NOT NULL DEFAULT 0 CHECK(removing IN (0,1)),
     last_error TEXT
 ) STRICT;";
 
@@ -183,20 +184,33 @@ impl Library {
             return Err("Shut down the VM before removing it.".into());
         }
         let disk = Disk::new(&self.machines, &vm)?;
-        let lease = disk.acquire()?;
-        tx.execute("DELETE FROM machines WHERE id=?1", [id])
-            .map_err(db)?;
-        disk.stage_delete()
-            .map_err(|e| format!("Cannot remove VM disk: {e}"))?;
+        let resuming = removing(&tx, id)?;
+        let lease = disk.stage_delete(resuming)?;
+        tx.execute(
+            "UPDATE machines SET state='failed',removing=1,
+             last_error='Removal incomplete. Confirm removal again to finish.' WHERE id=?1",
+            [id],
+        )
+        .map_err(db)?;
         tx.commit().map_err(db)?;
-        drop(lease);
-        disk.finish_delete()
-            .map_err(|e| format!("VM entry removed. Check machines/{id} for remaining files: {e}"))
+        // If the host stops between these transactions, the user can
+        // explicitly retry deletion. Startup never unlinks files.
+        let cleanup = transaction(&self.conn)?;
+        disk.finish_delete(lease).map_err(|e| {
+            format!("VM removal incomplete. Check machines/{id} before retrying: {e}")
+        })?;
+        cleanup
+            .execute("DELETE FROM machines WHERE id=?1 AND removing=1", [id])
+            .map_err(db)?;
+        cleanup.commit().map_err(db)
     }
 
     pub(super) fn start(&self, id: &str) -> Result<(Vm, PathBuf, File), String> {
         let tx = transaction(&self.conn)?;
         let vm = read_vm(&tx, id)?;
+        if removing(&tx, id)? {
+            return Err("VM removal is incomplete. Confirm removal again to finish.".into());
+        }
         let disk = Disk::new(&self.machines, &vm)?;
         let lease = disk.acquire()?;
         tx.execute(
@@ -226,9 +240,32 @@ impl Library {
             .map_err(db)
     }
 
+    pub(super) fn reject_shutdown(&self, id: &str, reason: &str) -> Result<(), String> {
+        let detail: String = reason
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(512)
+            .collect();
+        self.conn
+            .execute(
+                "UPDATE machines SET state='running',stop=0,last_error=?2
+             WHERE id=?1 AND stop=1",
+                params![id, format!("Shutdown request failed. {detail}")],
+            )
+            .map_err(db)?;
+        Ok(())
+    }
+
     pub(super) fn finish(&self, id: &str, reason: Option<&str>) -> Result<(), String> {
         record_exit(&self.conn, id, reason)
     }
+}
+
+fn removing(conn: &Connection, id: &str) -> Result<bool, String> {
+    conn.query_row("SELECT removing FROM machines WHERE id=?1", [id], |row| {
+        row.get(0)
+    })
+    .map_err(db)
 }
 
 fn read_vm(conn: &Connection, id: &str) -> Result<Vm, String> {

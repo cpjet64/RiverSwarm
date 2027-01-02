@@ -1,9 +1,8 @@
 use super::{monitor::Monitor, platform, serial::Console};
-use crate::vm::runtime::Launch;
+use crate::vm::runtime::{ConsoleIo, Launch};
 use std::{
     io::{self, Read},
     process::{Child, ChildStderr, Command, Stdio},
-    sync::mpsc::Receiver,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -61,7 +60,7 @@ impl Process {
     pub fn initialize(
         &mut self,
         port: Option<platform::Port>,
-        input: Option<Receiver<Vec<u8>>>,
+        input: Option<ConsoleIo>,
     ) -> Result<(Monitor, Option<Console>), String> {
         let console = match port.zip(input) {
             Some((port, input)) => {

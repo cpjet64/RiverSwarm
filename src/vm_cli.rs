@@ -96,6 +96,42 @@ fn console(sender: mpsc::SyncSender<Vec<u8>>) {
     }
 }
 
+fn forward_output(bytes: mpsc::Receiver<Vec<u8>>) -> io::Result<()> {
+    use std::io::Write;
+    let mut stdout = io::stdout().lock();
+    for chunk in bytes {
+        stdout.write_all(&chunk)?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn attach_console(library: &mut Library, id: &str, media: RunOptions) -> Result<(), String> {
+    // stdin or stdout may stay blocked on another program after poweroff.
+    // Keep both away from the VM control loop and out of the desktop.
+    let (tx, input) = mpsc::sync_channel(8);
+    thread::Builder::new()
+        .name("console-input".into())
+        .spawn(move || console(tx))
+        .map_err(|e| format!("Cannot start console reader: {e}"))?;
+    let (output, bytes) = mpsc::sync_channel(256);
+    let (finished, complete) = mpsc::channel();
+    thread::Builder::new()
+        .name("console-output".into())
+        .spawn(move || {
+            let _ = finished.send(forward_output(bytes));
+        })
+        .map_err(|e| format!("Cannot start console writer: {e}"))?;
+    let result = vm::run_console(library, id, media, input, output);
+    if !matches!(
+        complete.recv_timeout(std::time::Duration::from_secs(1)),
+        Ok(Ok(()))
+    ) {
+        eprintln!("The guest console disconnected before all output was delivered.");
+    }
+    result
+}
+
 fn run(id: &str, args: &[String]) -> Result<(), String> {
     let mut media = RunOptions::default();
     options(args, true, |key, value| {
@@ -113,14 +149,7 @@ fn run(id: &str, args: &[String]) -> Result<(), String> {
     if media.window {
         return vm::run(&mut library, id, media);
     }
-    // stdin may remain open after the guest powers off. Only this single-use
-    // foreground process owns the blocking reader, never the desktop.
-    let (tx, rx) = mpsc::sync_channel(8);
-    thread::Builder::new()
-        .name("console-input".into())
-        .spawn(move || console(tx))
-        .map_err(|e| format!("Cannot start console reader: {e}"))?;
-    vm::run_console(&mut library, id, media, rx)
+    attach_console(&mut library, id, media)
 }
 
 pub fn dispatch(args: &[String]) -> Result<(), String> {

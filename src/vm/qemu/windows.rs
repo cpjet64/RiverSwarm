@@ -1,8 +1,7 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io,
     os::windows::{
-        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
@@ -10,10 +9,7 @@ use std::{
     ptr, thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{
-    Storage::FileSystem::SECURITY_IDENTIFICATION,
-    System::{JobObjects::*, Pipes::*, Threading::CREATE_NO_WINDOW},
-};
+use windows_sys::Win32::System::{JobObjects::*, Threading::CREATE_NO_WINDOW};
 
 pub(super) type Control = OwnedHandle;
 
@@ -51,30 +47,58 @@ pub(super) fn attach(job: &Control, child: &Child) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct Port(String);
-pub(super) type Stream = File;
+/// Local AF_UNIX console. There is no TCP listener, even on loopback.
+/// Windows QEMU's legacy serial pipe can wedge its main loop on guest input.
+pub(super) struct Port {
+    listener: Option<uds_windows::UnixListener>,
+    path: std::path::PathBuf,
+}
+
+pub(super) type Stream = uds_windows::UnixStream;
 
 impl Port {
-    pub fn configure(command: &mut Command) -> Result<Self, String> {
-        let name = format!("riverswarm-{}", crate::vm::random_id()?);
-        command.arg("-serial").arg(format!("pipe:{name}"));
-        Ok(Self(format!(r"\\.\pipe\{name}")))
+    pub fn configure(command: &mut Command, disk: &std::path::Path) -> Result<Self, String> {
+        let root = disk.ancestors().nth(3).ok_or("Missing VM library.")?;
+        let id = crate::vm::random_id()?;
+        let path = root.join(format!("rs-{}", &id[..24]));
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let endpoint = path.strip_prefix(&cwd).unwrap_or(&path);
+        let name = endpoint.to_str().ok_or("Use Unicode VM paths.")?;
+        if name.len() >= 108 {
+            return Err("Serial console needs a shorter path. Start the CLI from the library directory or set RIVERSWARM_HOME to a shorter private directory.".into());
+        }
+        let listener = uds_windows::UnixListener::bind(endpoint)
+            .map_err(|e| format!("Cannot open the local serial socket: {e}"))?;
+        let port = Self {
+            listener: Some(listener),
+            path: path.clone(),
+        };
+        port.listener
+            .as_ref()
+            .unwrap()
+            .set_nonblocking(true)
+            .map_err(|e| e.to_string())?;
+        command
+            .arg("-chardev")
+            .arg(format!(
+                "socket,id=rsconsole,path={},server=off",
+                name.replace(',', ",,")
+            ))
+            .args(["-serial", "chardev:rsconsole"]);
+        Ok(port)
     }
 
     pub fn connect(self, child: &mut Child) -> io::Result<Stream> {
         let deadline = Instant::now() + Duration::from_secs(20);
+        let listener = self.listener.as_ref().unwrap();
         loop {
-            let result = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .security_qos_flags(SECURITY_IDENTIFICATION)
-                .open(&self.0);
-            match result {
-                Ok(pipe) => {
-                    configure_pipe(&pipe, child.id())?;
-                    return Ok(pipe);
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    check_peer(&stream, child.id())?;
+                    stream.set_nonblocking(true)?;
+                    return Ok(stream);
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {}
+                Err(e) if pending(&e) && Instant::now() < deadline => {}
                 Err(e) => return Err(e),
             }
             if let Some(status) = child.try_wait()? {
@@ -87,26 +111,46 @@ impl Port {
     }
 }
 
-fn configure_pipe(pipe: &File, expected_pid: u32) -> io::Result<()> {
-    let handle = pipe.as_raw_handle();
-    let mut pid = 0;
-    // The pipe is open. Verify the peer before any serial data can flow.
-    if unsafe { GetNamedPipeServerProcessId(handle, &mut pid) } == 0 {
-        return Err(io::Error::last_os_error());
+impl Drop for Port {
+    fn drop(&mut self) {
+        self.listener.take();
+        let _ = std::fs::remove_file(&self.path);
     }
-    if pid != expected_pid {
-        return Err(io::Error::other(
-            "Serial pipe belongs to a different process.",
-        ));
+}
+
+fn check_peer(stream: &Stream, expected: u32) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::*;
+    let mut peer = 0u32;
+    let mut count = 0;
+    // Both output pointers refer to live u32 values. Only this accepted
+    // local socket's kernel-reported PID can unlock the serial relay.
+    if unsafe {
+        WSAIoctl(
+            stream.as_raw_socket() as SOCKET,
+            SIO_AF_UNIX_GETPEERPID,
+            ptr::null(),
+            0,
+            (&raw mut peer).cast(),
+            4,
+            &mut count,
+            ptr::null_mut(),
+            None,
+        )
+    } != 0
+    {
+        return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
     }
-    let mode = PIPE_READMODE_BYTE | PIPE_NOWAIT;
-    // Only this client handle becomes nonblocking.
-    if unsafe { SetNamedPipeHandleState(handle, &mode, ptr::null(), ptr::null()) } == 0 {
-        return Err(io::Error::last_os_error());
+    // Some Windows builds fill the PID but report zero bytes returned.
+    // The zero-initialized output must equal this still-live, nonzero child.
+    if !matches!(count, 0 | 4) || peer == 0 || peer != expected {
+        return Err(io::Error::other(format!(
+            "Serial console has an unexpected peer (pid={peer}, expected={expected}, bytes={count})."
+        )));
     }
     Ok(())
 }
 
 pub(super) fn pending(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(windows_sys::Win32::Foundation::ERROR_NO_DATA as i32)
+    error.kind() == io::ErrorKind::WouldBlock
 }

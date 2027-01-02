@@ -8,6 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug)]
+pub struct ConsoleIo {
+    pub input: Receiver<Vec<u8>>,
+    pub output: std::sync::mpsc::SyncSender<Vec<u8>>,
+}
+
 pub(super) struct Launch<'a> {
     pub vm: &'a Vm,
     pub disk: &'a Path,
@@ -27,18 +33,36 @@ pub(super) trait Guest {
 }
 
 fn supervise(lib: &Library, id: &str, mut guest: impl Guest) -> Result<(), String> {
-    lib.running(id)?;
     let mut next = Instant::now();
     let mut sent = false;
+    let mut announced = false;
+    let mut rejected = None;
+    let mut warned = false;
     loop {
         if Instant::now() >= next {
-            match lib.request(id)? {
-                2 => return guest.shutdown(true),
-                1 if !sent => {
-                    guest.shutdown(false)?;
+            // A busy metadata store cannot be allowed to cut power to a VM.
+            // Retain the process and its lease while retrying status changes.
+            if !announced {
+                announced = lib.running(id).is_ok();
+            }
+            if let Some(reason) = rejected.as_deref()
+                && lib.reject_shutdown(id, reason).is_ok()
+            {
+                rejected = None;
+                sent = false;
+            }
+            match lib.request(id) {
+                Ok(2) => return guest.shutdown(true),
+                Ok(1) if !sent => {
                     sent = true;
+                    rejected = guest.shutdown(false).err();
                 }
-                _ => {}
+                Err(e) if !warned => {
+                    warned = true;
+                    eprintln!("VM control unavailable. Retrying. {e}");
+                }
+                Ok(_) => warned = false,
+                Err(_) => {}
             }
             next = Instant::now() + Duration::from_millis(150);
         }
@@ -84,6 +108,14 @@ pub fn run_console(
     id: &str,
     options: RunOptions,
     input: Receiver<Vec<u8>>,
+    output: std::sync::mpsc::SyncSender<Vec<u8>>,
 ) -> Result<(), String> {
-    run_on(lib, id, options, qemu::Qemu { input: Some(input) })
+    run_on(
+        lib,
+        id,
+        options,
+        qemu::Qemu {
+            input: Some(ConsoleIo { input, output }),
+        },
+    )
 }

@@ -1,33 +1,28 @@
 use super::platform::{Stream, pending};
-use std::{
-    io::{self, Read, Write},
-    sync::mpsc::Receiver,
-};
+use crate::vm::runtime::ConsoleIo;
+use std::io::{self, Read, Write};
 
 pub(super) struct Console {
     stream: Stream,
-    input: Receiver<Vec<u8>>,
+    io: ConsoleIo,
     pending: Vec<u8>,
+    lost_output: bool,
 }
 
 impl Console {
-    pub fn new(stream: Stream, input: Receiver<Vec<u8>>) -> Self {
+    pub fn new(stream: Stream, io: ConsoleIo) -> Self {
         Self {
             stream,
-            input,
+            io,
             pending: Vec::new(),
+            lost_output: false,
         }
     }
 
-    pub fn pump(&mut self) -> Result<(), String> {
-        self.output()
-            .and_then(|_| self.input())
-            .map_err(|e| format!("Guest serial I/O: {e}"))
-    }
-
-    fn input(&mut self) -> io::Result<()> {
+    pub fn pump(&mut self) -> io::Result<()> {
+        self.output()?;
         if self.pending.is_empty() {
-            let Ok(bytes) = self.input.try_recv() else {
+            let Ok(bytes) = self.io.input.try_recv() else {
                 return Ok(());
             };
             self.pending = bytes;
@@ -44,17 +39,24 @@ impl Console {
 
     pub fn output(&mut self) -> io::Result<()> {
         let mut buf = [0; 8192];
-        let mut stdout = io::stdout().lock();
-        // Bound each turn so serial traffic cannot starve power controls.
+        // Bound work per turn. An abandoned output pipe must not disable
+        // stop requests, force an unclean power cut or consume unbounded RAM.
         for _ in 0..64 {
             match self.stream.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => stdout.write_all(&buf[..n])?,
+                Ok(n) => {
+                    if self.io.output.try_send(buf[..n].to_vec()).is_err() && !self.lost_output {
+                        eprintln!(
+                            "Guest console output was lost. The receiver is blocked or disconnected."
+                        );
+                        self.lost_output = true;
+                    }
+                }
                 Err(e) if pending(&e) => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             }
         }
-        stdout.flush()
+        Ok(())
     }
 }

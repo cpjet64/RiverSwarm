@@ -203,3 +203,68 @@ fn redirected_directory_never_donates_its_files() {
     assert!(Library::open(root.path()).is_err());
     assert_eq!(external.path().read_dir().unwrap().count(), 0);
 }
+
+#[test]
+fn committed_removal_retries_after_each_interruption_without_silent_deletion() {
+    for stage in 0..=3 {
+        let (dir, db, vm, file) = create_one();
+        drop(db);
+        fs::rename(&file, file.with_file_name("removing.raw")).unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("library.sqlite3")).unwrap();
+        conn.execute("UPDATE machines SET removing=1,state='failed'", [])
+            .unwrap();
+        drop(conn);
+        if stage > 0 {
+            fs::remove_file(file.with_file_name("removing.raw")).unwrap();
+        }
+        if stage > 1 {
+            fs::remove_file(file.with_file_name("owner")).unwrap();
+        }
+        if stage > 2 {
+            fs::remove_dir(file.parent().unwrap()).unwrap();
+        }
+        let mut db = Library::open(dir.path()).unwrap();
+        assert_eq!(db.get(&vm.id).unwrap().state, State::Failed);
+        assert_eq!(file.with_file_name("removing.raw").exists(), stage == 0);
+        db.delete(&vm.id).unwrap();
+        assert!(!file.parent().unwrap().exists());
+        assert!(db.list().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn restore_into_a_new_owned_disk_keeps_file_identity_and_contents() {
+    let (dir, mut db, vm, file) = create_one();
+    let mut writer = OpenOptions::new().write(true).open(&file).unwrap();
+    writer.seek(SeekFrom::Start(1024)).unwrap();
+    writer.write_all(b"backed up").unwrap();
+    writer.sync_all().unwrap();
+    drop(writer);
+    let copy = db.create(machine("Restored")).unwrap();
+    let new_disk = disk(dir.path(), &copy);
+    let mut target = OpenOptions::new().write(true).open(&new_disk).unwrap();
+    let mut src = File::open(&file).unwrap();
+    assert_eq!(std::io::copy(&mut src, &mut target).unwrap(), 64 * MIB);
+    target.sync_all().unwrap();
+    drop((src, target, db));
+    let mut db = Library::open(dir.path()).unwrap();
+    db.delete(&vm.id).unwrap();
+    let mut bytes = [0; 9];
+    let mut check = File::open(new_disk).unwrap();
+    check.seek(SeekFrom::Start(1024)).unwrap();
+    check.read_exact(&mut bytes).unwrap();
+    assert_eq!(bytes, *b"backed up");
+    drop(check);
+    db.delete(&copy.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn redirected_ancestor_cannot_receive_a_new_library() {
+    let root = scratch();
+    let other = scratch();
+    let link = root.path().join("redirect");
+    std::os::unix::fs::symlink(other.path(), &link).unwrap();
+    assert!(Library::open(&link.join("library")).is_err());
+    assert_eq!(other.path().read_dir().unwrap().count(), 0);
+}

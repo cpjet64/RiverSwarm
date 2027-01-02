@@ -4,7 +4,7 @@ use super::{MIB, Vm};
 use std::{
     env,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -140,30 +140,49 @@ fn single_database_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn directories(path: &Path, create: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    };
+    // Check parents first. Recursive creation under an existing symlink or
+    // junction would write outside the requested library before detection.
+    for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match plain(dir, true) {
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                match builder.create(dir) {
+                    Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+                    _ => {}
+                }
+                plain(dir, true)?;
+            }
+            check => check?,
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(root: &Path) -> Result<PathBuf, String> {
     validate_path(root)?;
     if root.parent().is_none() {
         return Err("Choose a private folder within a local volume for the VM library.".into());
     }
     let machines = root.join("machines");
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    for dir in [root, machines.as_path()] {
-        builder
-            .recursive(true)
-            .create(dir)
-            .and_then(|()| plain(dir, true))
-            .map_err(|e| format!("VM library directory {}: {e}", dir.display()))?;
-    }
+    directories(&machines, true)
+        .map_err(|e| format!("VM library directory {}: {e}", root.display()))?;
     for suffix in ["", "-journal", "-shm", "-wal"] {
         let path = root.join(format!("library.sqlite3{suffix}"));
-        match plain(&path, false) {
+        match plain(&path, false).and_then(|_| single_database_file(&path)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            check => check
-                .and_then(|_| single_database_file(&path))
-                .map_err(|e| format!("Unsafe VM database file {}: {e}", path.display()))?,
-        };
+            check => {
+                check.map_err(|e| format!("Unsafe VM database file {}: {e}", path.display()))?
+            }
+        }
     }
     Ok(machines)
 }
@@ -189,7 +208,7 @@ impl Disk {
     pub fn new(machines: &Path, vm: &Vm) -> Result<Self, String> {
         valid_id(&vm.id)?;
         let bytes = vm.disk_mib.checked_mul(MIB).ok_or("Invalid disk size.")?;
-        plain(machines, true).map_err(|e| format!("VM directory: {e}"))?;
+        directories(machines, false).map_err(|e| format!("VM directory: {e}"))?;
         Ok(Self {
             dir: machines.join(&vm.id),
             id: vm.id.clone(),
@@ -236,7 +255,7 @@ impl Disk {
     }
 
     /// None means another manager still has the exclusive lease.
-    pub fn try_acquire(&self) -> io::Result<Option<File>> {
+    fn lock_owner(&self) -> io::Result<Option<(File, String)>> {
         plain(&self.dir, true)?;
         let owner = self.dir.join("owner");
         plain(&owner, false)?;
@@ -251,6 +270,16 @@ impl Disk {
         Read::by_ref(&mut lease)
             .take(256)
             .read_to_string(&mut text)?;
+        if !text.starts_with(&format!("RiverSwarm v1 {} {} ", self.id, self.bytes)) {
+            return Err(io::Error::other("Invalid VM owner record."));
+        }
+        Ok(Some((lease, text)))
+    }
+
+    pub fn try_acquire(&self) -> io::Result<Option<File>> {
+        let Some((lease, text)) = self.lock_owner()? else {
+            return Ok(None);
+        };
         let disk = self.path();
         let staged = self.dir.join("removing.raw");
         // If a deletion was interrupted before the metadata commit, the row
@@ -276,7 +305,7 @@ impl Disk {
             .ok_or_else(|| "VM is in use by another process.".into())
     }
 
-    pub fn stage_delete(&self) -> io::Result<()> {
+    fn validate_contents(&self) -> io::Result<()> {
         for entry in fs::read_dir(&self.dir)? {
             let name = entry?.file_name();
             if name != "owner" && name != "disk.raw" {
@@ -285,12 +314,76 @@ impl Disk {
                 ));
             }
         }
-        fs::rename(self.path(), self.dir.join("removing.raw"))
+        Ok(())
     }
 
-    pub fn finish_delete(&self) -> io::Result<()> {
-        fs::remove_file(self.dir.join("removing.raw"))?;
-        fs::remove_file(self.dir.join("owner"))?;
-        fs::remove_dir(&self.dir)
+    // Stage a verified disk before committing a durable deletion intent.
+    // Retrying deletion is explicit. A missing disk is only allowed when
+    // resuming an already confirmed removal after a process interruption.
+    pub fn stage_delete(&self, resuming: bool) -> Result<Option<File>, String> {
+        if resuming && !exists(&self.dir)? {
+            return Ok(None);
+        }
+        if resuming && !exists(&self.path())? && !exists(&self.dir.join("removing.raw"))? {
+            plain(&self.dir, true).map_err(|e| e.to_string())?;
+            self.validate_contents().map_err(|e| e.to_string())?;
+            if !exists(&self.dir.join("owner"))? {
+                return Ok(None);
+            }
+            let (file, _) = self
+                .lock_owner()
+                .map_err(|e| e.to_string())?
+                .ok_or("Removal already in progress.")?;
+            return Ok(Some(file));
+        }
+        let lease = self.acquire()?;
+        self.validate_contents().map_err(|e| e.to_string())?;
+        fs::rename(self.path(), self.dir.join("removing.raw"))
+            .map_err(|e| format!("Cannot stage VM disk for removal: {e}"))?;
+        Ok(Some(lease))
     }
+
+    pub fn finish_delete(&self, lease: Option<File>) -> io::Result<()> {
+        if let Some(mut lock) = lease {
+            directories(&self.dir, false)?;
+            let staged = self.dir.join("removing.raw");
+            if !missing(&staged)? {
+                plain(&staged, false)?;
+                lock.rewind()?;
+                let mut text = String::new();
+                Read::by_ref(&mut lock)
+                    .take(256)
+                    .read_to_string(&mut text)?;
+                if text != self.marker(&File::open(&staged)?)? {
+                    return Err(io::Error::other("Staged disk identity changed."));
+                }
+                fs::remove_file(staged)?;
+            }
+            let owner = self.dir.join("owner");
+            plain(&owner, false)?;
+            if identity(&lock)? != identity(&File::open(&owner)?)? {
+                return Err(io::Error::other("Owner record changed."));
+            }
+            fs::remove_file(owner)?;
+            drop(lock);
+        }
+        if !missing(&self.dir)? {
+            plain(&self.dir, true)?;
+            fs::remove_dir(&self.dir)?;
+        }
+        Ok(())
+    }
+}
+
+fn missing(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        result => result.map(|_| false),
+    }
+}
+
+fn exists(path: &Path) -> Result<bool, String> {
+    missing(path)
+        .map(|absent| !absent)
+        .map_err(|e| e.to_string())
 }
