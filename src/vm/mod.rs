@@ -2,6 +2,20 @@
 use serde::Serialize;
 use std::path::PathBuf;
 
+mod library;
+mod qemu;
+mod runtime;
+mod storage;
+
+pub use library::Library;
+pub use runtime::{run, run_console};
+
+fn random_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("Cannot allocate a random identifier: {e}"))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
 pub const MIB: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
