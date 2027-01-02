@@ -3,7 +3,9 @@ use std::{path::PathBuf, time::Instant};
 use super::{
     cadence::{Cadence, Moment},
     controls::{self, Controls},
+    manager::Manager,
     settings::Policy,
+    vm_controls,
 };
 
 pub enum Outcome {
@@ -21,6 +23,7 @@ pub trait Updater {
 
 pub struct App {
     pub controls: Controls,
+    manager: Manager,
     updater: Box<dyn Updater>,
     path: PathBuf,
     policy: Policy,
@@ -53,6 +56,7 @@ impl App {
         controls.text(controls::STATUS, &message);
         Self {
             controls,
+            manager: Manager::default(),
             updater,
             path,
             policy,
@@ -64,14 +68,38 @@ impl App {
         }
     }
 
+    pub fn open_library(&mut self) {
+        self.manager.refresh(&self.controls, None, true);
+    }
+
+    pub fn can_close(&self) -> bool {
+        if self.manager.pending() {
+            self.controls.text(vm_controls::MESSAGE, "Keep RiverSwarm open until its VMs have shut down. Wait for any pending operations to finish.");
+            return false;
+        }
+        true
+    }
+
+    fn update_buttons(&self) {
+        let available = self.offer.is_some() && !self.checking && !self.handing_off;
+        self.controls.enable(controls::DEFER, available);
+        self.controls
+            .enable(controls::UPDATE, available && !self.manager.pending());
+    }
+
     pub fn tick(&mut self, now: Moment) -> bool {
+        self.manager.poll(&self.controls);
         if let Some(result) = self.updater.poll() {
             self.checking = false;
             self.handing_off = false;
             self.controls.enable(controls::CHECK, true);
             self.controls.enable(controls::SAVE, true);
             match result {
-                Ok(Outcome::HandedOff) => return true,
+                Ok(Outcome::HandedOff) => {
+                    // Keep queued VM commands out until the posted WM_CLOSE is dispatched.
+                    self.handing_off = true;
+                    return true;
+                }
                 Ok(Outcome::Current) => self.message("No newer stable release is available."),
                 Ok(Outcome::Offer { version, notes }) => {
                     self.message(&format!("RiverSwarm {version} is available."));
@@ -83,8 +111,8 @@ impl App {
                 }
                 Err(error) => self.message(&error),
             }
-            self.controls.offer(self.offer.is_some());
         }
+        self.update_buttons();
         if self.policy.automatic
             && now.mono >= self.due
             && self.offer.is_none()
@@ -100,11 +128,15 @@ impl App {
         if self.checking || self.handing_off {
             return Some(200);
         }
-        if !self.policy.automatic || self.offer.is_some() {
-            return None;
+        let update = (self.policy.automatic && self.offer.is_none()).then(|| {
+            let delay = self.due.saturating_duration_since(now.mono).as_millis();
+            delay.clamp(10, i32::MAX as u128) as u32
+        });
+        if self.manager.polling() {
+            Some(update.unwrap_or(1000).min(1000))
+        } else {
+            update
         }
-        let delay = self.due.saturating_duration_since(now.mono).as_millis();
-        Some(delay.clamp(10, i32::MAX as u128) as u32)
     }
 
     pub fn command(&mut self, id: i32, now: Moment) {
@@ -124,7 +156,7 @@ impl App {
                     Err(e) => self.message(&format!("Deferred for this session. {e}")),
                 }
             }
-            controls::UPDATE if !self.checking => {
+            controls::UPDATE if !self.checking && !self.manager.pending() => {
                 if let Some(version) = &self.offer {
                     match self.updater.apply(version) {
                         Ok(()) => {
@@ -138,7 +170,11 @@ impl App {
                     }
                 }
             }
-            _ => {}
+            vm_controls::LIST => self.manager.select(&self.controls),
+            _ => {
+                self.manager.command(&self.controls, id);
+                self.update_buttons();
+            }
         }
     }
 
@@ -232,3 +268,7 @@ impl App {
         self.controls.text(controls::STATUS, value);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/windows-delivery/vm_policy.rs"]
+mod vm_policy;
